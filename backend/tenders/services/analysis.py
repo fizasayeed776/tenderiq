@@ -1,0 +1,140 @@
+"""Turns RFP text into: summary / issuer / deadline + a compliance checklist of requirements."""
+import re
+from datetime import date
+
+from django.utils import timezone
+
+from . import llm
+
+CATEGORIES = ["Technical", "Commercial", "Legal", "Compliance", "Submission", "Other"]
+MAX_WINDOWS = 30
+MAX_REQUIREMENTS = 200
+
+SYSTEM_REQ = (
+    "You are a senior bid manager. You read tender documents (RFPs) and extract every requirement "
+    "a bidder must satisfy, rewriting each as one clear, self-contained sentence."
+)
+REQ_PROMPT = (
+    "Extract all distinct requirements from this RFP excerpt.\n"
+    'Return a JSON array of objects: {{"text": "<one clear sentence>", "category": one of '
+    '["Technical","Commercial","Legal","Compliance","Submission","Other"], "mandatory": true or false}}.\n'
+    "Ignore boilerplate, page headers and table-of-contents lines. If there are none return [].\n\nEXCERPT:\n{excerpt}"
+)
+SYSTEM_META = "You are a bid manager who summarises tender documents accurately."
+META_PROMPT = (
+    "Read the start of this RFP and return JSON: "
+    '{"summary": "<3-4 sentence plain-English summary of what is being procured>", '
+    '"issuer": "<organisation issuing the RFP or empty string>", '
+    '"deadline": "<proposal submission deadline as YYYY-MM-DD, or null if not stated>"}\n\nRFP TEXT:\n'
+)
+
+REQ_RE = re.compile(
+    r"\b(shall|must|should|required?|requirements?|mandatory|minimum|will provide|will be responsible|"
+    r"certified|certification|submit|submission|comply|compliance)\b",
+    re.I,
+)
+MAND_RE = re.compile(r"\b(shall|must|mandatory|required|minimum)\b", re.I)
+CATEGORY_RULES = [
+    ("Submission", r"submit|submission|deadline|format|copies|envelope|portal|page limit|proposal must"),
+    ("Commercial", r"price|pricing|cost|fee|payment|invoice|budget|currency|tax"),
+    ("Legal", r"liabilit|indemn|contract|terms|law|insurance|penalt|confidential"),
+    ("Compliance", r"iso|certif|standard|complian|audit|regulat|gdpr|security"),
+    ("Technical", r"system|software|hardware|api|integrat|platform|data|network|technical|performance|support|implement|develop|deliver"),
+]
+
+
+def _category(text):
+    for name, pattern in CATEGORY_RULES:
+        if re.search(pattern, text, re.I):
+            return name
+    return "Other"
+
+
+def _sentences(text):
+    parts = re.split(r"(?<=[.;!?])\s+|\n+", text)
+    return [re.sub(r"\s+", " ", p).strip() for p in parts if 25 <= len(p.strip()) <= 500]
+
+
+def _heuristic(excerpt):
+    return [
+        {"text": s, "category": _category(s), "mandatory": bool(MAND_RE.search(s))}
+        for s in _sentences(excerpt)
+        if REQ_RE.search(s)
+    ]
+
+
+def _clean_llm(data):
+    if isinstance(data, dict):
+        data = data.get("requirements")
+    if not isinstance(data, list):
+        return None
+    out = []
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get("text"), str) and len(item["text"].strip()) > 10:
+            category = item.get("category") if item.get("category") in CATEGORIES else "Other"
+            out.append(
+                {"text": item["text"].strip()[:600], "category": category, "mandatory": bool(item.get("mandatory", True))}
+            )
+    return out
+
+
+def _windows(text, size=8000, overlap=400):
+    out, pos = [], 0
+    while pos < len(text):
+        out.append(text[pos : pos + size])
+        pos += size - overlap
+    return out
+
+
+def extract_requirements(text, progress=None):
+    windows = _windows(text)[:MAX_WINDOWS]
+    found = []
+    for i, window in enumerate(windows, 1):
+        if progress:
+            progress(f"Extracting requirements ({i}/{len(windows)})")
+        items = None
+        if llm.enabled():
+            items = _clean_llm(llm.ask_json(SYSTEM_REQ, REQ_PROMPT.format(excerpt=window)))
+        found.extend(items if items is not None else _heuristic(window))
+    seen, unique = set(), []
+    for req in found:
+        key = re.sub(r"\W+", " ", req["text"].lower()).strip()[:120]
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(req)
+    return unique[:MAX_REQUIREMENTS]
+
+
+def guess_deadline(text):
+    from dateutil import parser as date_parser
+
+    pattern = re.compile(
+        r"(deadline|due date|closing date|submission date|submit(?:ted)? (?:by|before|no later than)|closes? on)[^\n]{0,80}",
+        re.I,
+    )
+    this_year = timezone.localdate().year
+    for match in pattern.finditer(text):
+        try:
+            found = date_parser.parse(match.group(0), fuzzy=True).date()
+        except (ValueError, OverflowError):
+            continue
+        if this_year <= found.year <= this_year + 3:
+            return found
+    return None
+
+
+def analyze_rfp(text):
+    summary, issuer, deadline = "", "", None
+    data = llm.ask_json(SYSTEM_META, META_PROMPT + text[:12000]) if llm.enabled() else None
+    if isinstance(data, dict):
+        summary = str(data.get("summary") or "")[:1500]
+        issuer = str(data.get("issuer") or "")[:255]
+        try:
+            deadline = date.fromisoformat(str(data.get("deadline")))
+        except (TypeError, ValueError):
+            deadline = None
+    if not summary:
+        summary = " ".join(_sentences(text)[:3])[:500]
+    if not deadline:
+        deadline = guess_deadline(text)
+    return {"summary": summary, "issuer": issuer, "deadline": deadline}

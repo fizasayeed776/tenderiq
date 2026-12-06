@@ -1,0 +1,125 @@
+import os
+
+from django.utils import timezone
+from rest_framework import serializers
+
+from .models import CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp
+
+
+def display_name(user):
+    return (user.get_full_name() or user.first_name or user.username) if user else ""
+
+
+class RfpSerializer(serializers.ModelSerializer):
+    owner_name = serializers.SerializerMethodField()
+    req_total = serializers.SerializerMethodField()
+    req_mandatory = serializers.SerializerMethodField()
+    avg_fit = serializers.SerializerMethodField()
+    days_left = serializers.SerializerMethodField()
+    proposal_id = serializers.SerializerMethodField()
+    file_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Rfp
+        fields = [
+            "id", "title", "file", "file_name", "status", "progress", "error", "summary", "issuer",
+            "deadline", "days_left", "is_submitted", "page_count", "ocr_pages", "owner_name",
+            "req_total", "req_mandatory", "avg_fit", "proposal_id", "created_at",
+        ]
+        read_only_fields = ["status", "progress", "error", "summary", "issuer", "page_count", "ocr_pages"]
+        extra_kwargs = {"title": {"required": False, "allow_blank": True}}
+
+    def get_owner_name(self, obj):
+        return display_name(obj.owner)
+
+    def get_req_total(self, obj):
+        return getattr(obj, "req_total", None) if hasattr(obj, "req_total") else obj.requirements.count()
+
+    def get_req_mandatory(self, obj):
+        return getattr(obj, "req_mandatory", None) if hasattr(obj, "req_mandatory") else obj.requirements.filter(mandatory=True).count()
+
+    def get_avg_fit(self, obj):
+        value = getattr(obj, "avg_fit", None)
+        return round(value) if value is not None else None
+
+    def get_days_left(self, obj):
+        return (obj.deadline - timezone.localdate()).days if obj.deadline else None
+
+    def get_proposal_id(self, obj):
+        return obj.proposal.id if hasattr(obj, "proposal") else None
+
+    def get_file_name(self, obj):
+        return os.path.basename(obj.file.name) if obj.file else ""
+
+
+class RfpDetailSerializer(RfpSerializer):
+    text_preview = serializers.SerializerMethodField()
+
+    class Meta(RfpSerializer.Meta):
+        fields = RfpSerializer.Meta.fields + ["text_preview"]
+
+    def get_text_preview(self, obj):
+        return obj.extracted_text[:6000]
+
+
+class RequirementSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Requirement
+        fields = [
+            "id", "order", "text", "category", "mandatory", "fit_score", "fit_reason",
+            "matched_sources", "compliance_status", "notes",
+        ]
+        read_only_fields = ["order", "text", "category", "mandatory", "fit_score", "fit_reason", "matched_sources"]
+
+
+class CapabilityDocSerializer(serializers.ModelSerializer):
+    chunk_count = serializers.SerializerMethodField()
+    file_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CapabilityDoc
+        fields = ["id", "title", "doc_type", "file", "file_name", "status", "progress", "error", "chunk_count", "created_at"]
+        read_only_fields = ["status", "progress", "error"]
+        extra_kwargs = {"title": {"required": False, "allow_blank": True}}
+
+    def get_chunk_count(self, obj):
+        return obj.chunk_count if hasattr(obj, "chunk_count") else obj.chunks.count()
+
+    def get_file_name(self, obj):
+        return os.path.basename(obj.file.name) if obj.file else ""
+
+
+class SectionSerializer(serializers.ModelSerializer):
+    last_editor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProposalSection
+        fields = ["id", "order", "title", "content", "last_editor_name", "updated_at"]
+        read_only_fields = ["order", "title", "updated_at"]
+
+    def get_last_editor_name(self, obj):
+        return display_name(obj.last_editor)
+
+    def update(self, instance, validated_data):
+        instance.content = validated_data.get("content", instance.content)
+        instance.updated_at = timezone.now()
+        instance.last_editor = self.context["request"].user
+        instance.save()
+        return instance
+
+
+class ProposalSerializer(serializers.ModelSerializer):
+    sections = SectionSerializer(many=True, read_only=True)
+    rfp_id = serializers.IntegerField(read_only=True)
+    rfp_title = serializers.CharField(source="rfp.title", read_only=True)
+    deadline = serializers.DateField(source="rfp.deadline", read_only=True)
+
+    class Meta:
+        model = Proposal
+        fields = ["id", "title", "status", "progress", "error", "rfp_id", "rfp_title", "deadline", "sections", "updated_at"]
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Notification
+        fields = ["id", "rfp", "message", "level", "read", "created_at"]

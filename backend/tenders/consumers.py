@@ -1,0 +1,114 @@
+from channels.db import database_sync_to_async
+from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from django.utils import timezone
+
+from .models import Proposal, ProposalSection
+
+
+def display_name(user):
+    return user.get_full_name() or user.first_name or user.username
+
+
+class ProposalConsumer(AsyncJsonWebsocketConsumer):
+    """Live proposal room: presence, typing hints and real-time section edits."""
+
+    async def connect(self):
+        user = self.scope["user"]
+        if not user.is_authenticated:
+            await self.close(code=4401)
+            return
+        self.pid = int(self.scope["url_route"]["kwargs"]["proposal_id"])
+        if not await self._exists():
+            await self.close(code=4404)
+            return
+        self.group = f"proposal_{self.pid}"
+        self.me = {"id": user.id, "name": display_name(user)}
+        await self.channel_layer.group_add(self.group, self.channel_name)
+        await self.accept()
+        await self.channel_layer.group_send(
+            self.group, {"type": "user.hello", "user": self.me, "sender": self.channel_name}
+        )
+
+    async def disconnect(self, code):
+        if hasattr(self, "group"):
+            await self.channel_layer.group_send(
+                self.group, {"type": "user.bye", "user": self.me, "sender": self.channel_name}
+            )
+            await self.channel_layer.group_discard(self.group, self.channel_name)
+
+    # ---- messages from this browser ----
+    async def receive_json(self, content, **kwargs):
+        kind = content.get("type")
+        if kind == "edit":
+            try:
+                section_id = int(content.get("section_id"))
+            except (TypeError, ValueError):
+                return
+            text = str(content.get("content", ""))[:60000]
+            if await self._save(section_id, text):
+                await self.send_json({"type": "saved", "section_id": section_id})
+                await self.channel_layer.group_send(
+                    self.group,
+                    {
+                        "type": "section.update",
+                        "section_id": section_id,
+                        "content": text,
+                        "user": self.me,
+                        "sender": self.channel_name,
+                    },
+                )
+        elif kind == "typing":
+            await self.channel_layer.group_send(
+                self.group,
+                {
+                    "type": "user.typing",
+                    "section_id": content.get("section_id"),
+                    "user": self.me,
+                    "sender": self.channel_name,
+                },
+            )
+
+    # ---- events from the group ----
+    async def user_hello(self, event):
+        if event["sender"] == self.channel_name:
+            return
+        await self.send_json({"type": "join", "user": event["user"]})
+        await self.channel_layer.send(event["sender"], {"type": "user.here", "user": self.me})
+
+    async def user_here(self, event):
+        await self.send_json({"type": "join", "user": event["user"]})
+
+    async def user_bye(self, event):
+        if event["sender"] != self.channel_name and event["user"]["id"] != self.me["id"]:
+            await self.send_json({"type": "leave", "user": event["user"]})
+
+    async def user_typing(self, event):
+        if event["sender"] != self.channel_name:
+            await self.send_json(
+                {"type": "typing", "section_id": event["section_id"], "user": event["user"]}
+            )
+
+    async def section_update(self, event):
+        if event["sender"] != self.channel_name:
+            await self.send_json(
+                {
+                    "type": "section",
+                    "section_id": event["section_id"],
+                    "content": event["content"],
+                    "user": event["user"],
+                }
+            )
+
+    # ---- db helpers ----
+    @database_sync_to_async
+    def _exists(self):
+        return Proposal.objects.filter(id=self.pid).exists()
+
+    @database_sync_to_async
+    def _save(self, section_id, text):
+        return (
+            ProposalSection.objects.filter(id=section_id, proposal_id=self.pid).update(
+                content=text, updated_at=timezone.now(), last_editor_id=self.me["id"]
+            )
+            > 0
+        )

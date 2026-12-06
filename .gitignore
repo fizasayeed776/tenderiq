@@ -1,0 +1,63 @@
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Database dumps and backups
+backup.sql
+*.sql
+
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.venv*/
+venv/
+venv*/
+env/
+ENV/
+virtualenv/
+virtualenvs/
+
+# Node dependencies and build output
+node_modules/
+dist/
+build/
+frontend/dist/
+frontend/build/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Celery beat state
+celerybeat-schedule*
+
+# Uploaded media
+media/
+uploads/
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test and development scratch output
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+test-results/
+playwright-report/
+.tsupgrader/
+scratch/
+tmp/
+temp/
+*.tmp
+*.temp
+*.swp
+*.log

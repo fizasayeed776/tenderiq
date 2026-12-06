@@ -1,0 +1,214 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { api } from "../api";
+import { useAuth } from "../auth";
+import { DeadlineChip, Empty, Icon, ScoreMeter, Spinner, StatusBadge, initials, useToast } from "../components/ui";
+
+const EMPTY_STATS = {
+  rfps_uploaded: 0,
+  library_docs_uploaded: 0,
+  proposal_sections_edited: 0,
+  unread_reminders: 0,
+};
+
+function memberSince(value) {
+  if (!value) return "Member since date unavailable";
+  return `Member since ${new Date(value).toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+  })}`;
+}
+
+export default function Profile() {
+  const { logout, updateUser } = useAuth();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [savingName, setSavingName] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  const loadProfile = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const result = await api.get("/auth/me/");
+      setProfile(result);
+      setFullName(result.full_name);
+      updateUser(result);
+    } catch (error) {
+      setLoadError(error.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [updateUser]);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile]);
+
+  const saveProfile = async (event) => {
+    event.preventDefault();
+    setSavingName(true);
+    try {
+      const result = await api.patch("/auth/me/", { full_name: fullName });
+      setProfile(result);
+      setFullName(result.full_name);
+      updateUser(result);
+      toast("Profile updated.", "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const changePassword = async (event) => {
+    event.preventDefault();
+    setPasswordError("");
+    if (newPassword.length < 6) {
+      setPasswordError("New password must be at least 6 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("New password and confirmation do not match.");
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      await api.post("/auth/password/", {
+        current_password: currentPassword,
+        new_password: newPassword,
+        confirm_password: confirmPassword,
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      toast("Password changed successfully.", "success");
+    } catch (error) {
+      setPasswordError(error.message);
+      toast(error.message, "error");
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const signOut = () => {
+    logout();
+    navigate("/login");
+  };
+
+  if (loading) return <div className="center-block"><Spinner size={26} /></div>;
+  if (loadError) {
+    return (
+      <section className="card pad profile-load-error">
+        <h1>Profile unavailable</h1>
+        <p className="form-error">{loadError}</p>
+        <button className="btn primary" onClick={loadProfile}><Icon name="refresh" />Try again</button>
+      </section>
+    );
+  }
+
+  const stats = profile.stats || EMPTY_STATS;
+  const statCards = [
+    ["RFPs uploaded", stats.rfps_uploaded],
+    ["Library documents", stats.library_docs_uploaded],
+    ["Proposal sections edited", stats.proposal_sections_edited],
+    ["Unread reminders", stats.unread_reminders],
+  ];
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>My profile</h1>
+          <p className="muted">Your account details and recent work.</p>
+        </div>
+      </div>
+
+      <section className="card profile-hero">
+        <span className="avatar me profile-avatar">{initials(profile.full_name)}</span>
+        <div className="profile-identity">
+          <h2>{profile.full_name}</h2>
+          <p className="muted">@{profile.username}</p>
+          <p className="muted small">{memberSince(profile.date_joined)}</p>
+        </div>
+      </section>
+
+      <div className="stats profile-stats">
+        {statCards.map(([label, value]) => (
+          <div className="card stat" key={label}>
+            <div className="stat-value">{value}</div>
+            <div className="stat-label">{label}</div>
+          </div>
+        ))}
+      </div>
+
+      <section className="card profile-recent">
+        <div className="card-head"><h3>My recent RFPs</h3></div>
+        {profile.recent_rfps.length === 0 ? (
+          <>
+            <Empty icon="file" title="No RFPs uploaded yet">Upload an RFP to see your recent tenders and their progress here.</Empty>
+            <div className="profile-empty-action"><Link className="btn primary" to="/rfps"><Icon name="upload" />Upload an RFP</Link></div>
+          </>
+        ) : (
+          <ul className="list profile-rfp-list">
+            {profile.recent_rfps.map((rfp) => (
+              <li key={rfp.id}>
+                <Link to={`/rfps/${rfp.id}`} className="profile-rfp-title wrap-anywhere">{rfp.title}</Link>
+                <StatusBadge status={rfp.status} />
+                <DeadlineChip days={rfp.days_left} submitted={rfp.is_submitted} />
+                <ScoreMeter score={rfp.avg_fit} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <div className="two-col profile-forms">
+        <section className="card pad">
+          <h3>Edit profile</h3>
+          <form onSubmit={saveProfile}>
+            <label className="field">Full name
+              <input className="input" value={fullName} onChange={(event) => setFullName(event.target.value)} maxLength={150} required />
+            </label>
+            <button className="btn primary" disabled={savingName || !fullName.trim()}>
+              {savingName ? <Spinner /> : "Save changes"}
+            </button>
+          </form>
+        </section>
+
+        <section className="card pad">
+          <h3>Change password</h3>
+          <form onSubmit={changePassword}>
+            {passwordError && <p className="form-error">{passwordError}</p>}
+            <label className="field">Current password
+              <input className="input" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required />
+            </label>
+            <label className="field">New password
+              <input className="input" type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={6} required />
+            </label>
+            <label className="field">Confirm new password
+              <input className="input" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required />
+            </label>
+            <button className="btn primary" disabled={savingPassword}>
+              {savingPassword ? <Spinner /> : "Change password"}
+            </button>
+          </form>
+        </section>
+      </div>
+
+      <div className="profile-signout">
+        <span className="muted small">Finished working?</span>
+        <button className="btn" onClick={signOut}><Icon name="logout" />Sign out</button>
+      </div>
+    </>
+  );
+}
