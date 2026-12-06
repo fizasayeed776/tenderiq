@@ -1,80 +1,178 @@
 # TenderIQ
 
-AI-powered bid and proposal platform. Upload an RFP (scanned PDFs are read with OCR), get a compliance
-checklist, score your company's fit with RAG, draft proposal sections from past winning proposals,
-get escalating deadline reminders and edit the proposal together in a live room.
+TenderIQ is an AI platform that reads RFP and tender documents, including scanned PDFs using OCR.<br>
+It builds a compliance checklist and scores company fit using RAG over a capability library.<br>
+Teams can draft proposal sections, receive escalating deadline reminders, and edit proposals together live.
 
-**Stack:** Django + DRF (JWT) · Celery + Redis · Channels (WebSockets) · Strands Agents · RAG (pgvector) · OCR (Tesseract + PyMuPDF) · React (Vite) · Docker
+## Features
 
-## 1. Setup
+- Account registration, login, and user profile.
+- Capability library for company profiles, certificates, and past proposals, with semantic search.
+- RFP upload with text extraction and OCR for scanned documents.
+- Requirement extraction into a checklist with category and mandatory flag.
+- Fit score for each requirement, with a reason and supporting evidence.
+- Compliance status and notes for every requirement.
+- Checklist export to CSV and proposal export to Word.
+- Deadline reminders 7, 3, and 1 day before, and on the deadline day, with a live notification bell.
+- AI-assisted proposal draft with six sections: Executive Summary; Understanding of Requirements; Technical Approach; Relevant Experience & Past Performance; Compliance Summary; Project Plan & Timeline.
+- Live proposal room with presence, typing hints, and shared editing.
 
-1. Copy `.env.example` to `.env` and replace the local configuration placeholders for your setup.
-2. Add your own AI provider settings and API key to `.env` if you want to enable AI features.
-3. Install **Docker Desktop** and start it.
-4. Open a terminal in this folder (where `docker-compose.yml` is) and run:
+## Tech stack
 
+| Area | Technology |
+|---|---|
+| API and authentication | Django REST Framework and JWT |
+| Background jobs | Celery with Redis |
+| Live collaboration | Django Channels over WebSockets |
+| AI | Strands Agents; Gemini through its OpenAI-compatible API, plus Anthropic, OpenAI, and Amazon Bedrock |
+| Retrieval | PostgreSQL with pgvector; Gemini embeddings can be enabled through an OpenAI-compatible embeddings API |
+| Document processing | Tesseract OCR and PyMuPDF |
+| Web client | React and Vite |
+| Local development | Docker Compose |
+
+## Quick start
+
+1. Install and start Docker Desktop.
+2. In PowerShell, from the project root, copy the example settings:
+
+   ```powershell
+   Copy-Item .env.example .env
    ```
+
+3. Edit `.env`. Replace the database and Django placeholders, then configure the AI provider. For Gemini, set:
+
+   ```dotenv
+   LLM_PROVIDER=openai
+   OPENAI_API_KEY=<your-Google-AI-Studio-key>
+   OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+   OPENAI_MODEL=<a-Gemini-chat-model-available-to-your-key>
+   EMBEDDING_BACKEND=api
+   EMBEDDING_MODEL=gemini-embedding-001
+   ```
+
+   `LLM_PROVIDER` selects the chat provider; use `openai` for Gemini's OpenAI-compatible endpoint. `OPENAI_API_KEY` holds the provider key, `OPENAI_BASE_URL` selects the compatible API endpoint, and `OPENAI_MODEL` names the chat model. `EMBEDDING_BACKEND=api` enables API embeddings and `EMBEDDING_MODEL` selects the embedding model. A free Google Gemini API key from Google AI Studio works, subject to Google's quotas.
+
+   The current `.env.example` lists `LLM_PROVIDER`, `OPENAI_API_KEY`, and `OPENAI_MODEL`, but not `OPENAI_BASE_URL`, `EMBEDDING_BACKEND`, or `EMBEDDING_MODEL`; add those supported settings manually to your local `.env` if using Gemini and API embeddings. Without API embeddings, the app uses its built-in local hashing embeddings. Other configured chat providers are `anthropic` (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`) and `bedrock` (`BEDROCK_MODEL`, `AWS_REGION`). `openai` can also use OpenAI directly.
+
+4. Build and start the services:
+
+   ```powershell
    docker compose up --build
    ```
-5. Wait 2-5 minutes the first time (it downloads images and installs packages).
-6. Open **http://localhost:5173**, click *Create an account*, and sign in.
 
-Next time just run `docker compose up`. Stop with `Ctrl+C`.
+   The first build can take a long time on a slow connection because it downloads images and installs dependencies.
+5. Open the frontend at [http://localhost:5173](http://localhost:5173) and the backend at [http://localhost:8000](http://localhost:8000).
 
-## Security
+Stop the services with `docker compose down`. For later runs, use `docker compose up -d`.
 
-Never commit `.env` or database backup/dump files. Keep real credentials in your local `.env`; publish only safe placeholders in `.env.example`.
+## First use
 
-## 2. Try the full flow (10 minutes)
+1. Create an account and sign in.
+2. Upload company profiles, certificates, and past proposals to the **Capability library**; wait for indexing to finish.
+3. Upload an RFP, including a scanned PDF if needed.
+4. Review the extracted checklist, fit scores, reasons, and evidence.
+5. Set or confirm the submission deadline.
+6. Draft the proposal and review all six sections.
+7. Open the live proposal room in two browsers to see shared editing, presence, and typing hints.
+8. Export the checklist or proposal; choose Word for the proposal document.
 
-1. **Capability library** -> upload 2-3 company documents (company profile, certifications, a past proposal).
-   Choose type *Past winning proposal* for old proposals. Wait until the status says *Ready*.
-2. Use **Test the search** on that page to check that the right passages come back.
-3. **RFPs** -> *Upload RFP* (a normal or scanned PDF). Watch the progress, then open it.
-4. Review the **compliance checklist**: fit scores, reasons, evidence, mark each item Compliant / Partial / Non-compliant.
-5. Click **Draft proposal** -> opens the live proposal room. Open the same link in a second browser
-   (with a second account) to see live editing, presence and typing hints.
-6. **Export Word** to download the proposal as .docx.
-7. Set a **deadline** within 7 days to see the reminder bell (reminders: 7, 3, 1 day before, and on the day).
+## Useful commands
 
-## 3. Turn on the AI model (Strands Agents)
+Run these from the project root:
 
-The app works without a key (rule-based extraction and keyword-style RAG scoring). For much better
-requirement extraction, fit reasons and proposal text, edit `.env`:
-
-```
-LLM_PROVIDER=anthropic        # or openai / bedrock
-ANTHROPIC_API_KEY=your-key
+```powershell
+docker compose ps
+docker compose logs -f backend
+docker compose logs -f worker
+docker compose logs -f frontend
 ```
 
-Then restart: `docker compose restart backend worker beat`
+Re-score an RFP after adding or changing capability documents:
 
-## 4. Suggested 5-day schedule
-
-| Day | Goal | Where to look |
-|-----|------|---------------|
-| 1 | Run everything, create account, upload library docs, understand the flow | `docker-compose.yml`, `backend/tenders/models.py` |
-| 2 | Test OCR + requirements with 3-4 real RFPs (including a scanned one) | `services/documents.py`, `services/analysis.py` |
-| 3 | RAG + fit scoring: tune chunk size, try better embeddings, add AI key | `services/rag.py` |
-| 4 | Proposal drafting + deadline reminders | `services/drafting.py`, `tasks.py` (`check_deadlines`) |
-| 5 | Live room, UI polish, demo video, README | `consumers.py`, `frontend/src/pages/ProposalRoom.jsx` |
-
-## 5. Troubleshooting
-
-- **Port already in use** (5173, 8000): close the other app or change the port in `docker-compose.yml`.
-- **Page blank right after start:** the frontend runs `npm install` first; wait for "ready in ..." in the logs.
-- **RFP stuck on Queued:** check `docker compose logs worker`. The worker waits 15 seconds at start.
-- **Status Failed:** the reason is shown on the RFP page. Scanned files need clear scans (200+ DPI).
-- **Reset everything:** `docker compose down -v` (deletes the database and uploads).
-- **Admin panel:** `docker compose exec backend python manage.py createsuperuser`, then open http://localhost:8000/admin
-
-## 6. Project layout
-
-```
-backend/   Django API, Celery tasks, WebSocket consumer, AI services
-frontend/  React app (Vite)
-.env       settings and API keys
+```powershell
+docker compose exec backend python manage.py shell
 ```
 
-Notes: live editing is last-write-wins per section. The embedding model is a lightweight hashing model that
-needs no download; replace `embed()` in `services/rag.py` for a stronger one.
+At the Django shell prompt:
+
+```python
+from tenders.tasks import rescore_rfp
+rescore_rfp.delay(<RFP_ID>)
+```
+
+Create a demo user without putting a password in a command or this README:
+
+```powershell
+docker compose exec backend python manage.py shell
+```
+
+At the Django shell prompt:
+
+```python
+from getpass import getpass
+from django.contrib.auth import get_user_model
+get_user_model().objects.create_user(
+    username=input("Username: "),
+    password=getpass("Password: "),
+)
+```
+
+Back up and restore the PostgreSQL database using the database container's configured user and database:
+
+```powershell
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > .\tenderiq-backup.sql
+Get-Content -Raw .\tenderiq-backup.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"'
+```
+
+These commands back up the database, not uploaded files in the media volume. Database dumps and uploaded-file backups contain user data; store them securely and never commit them.
+
+## Troubleshooting
+
+- **Port already in use:** another process may be using port 5173 or 8000. Stop that process or change the corresponding published port in `docker-compose.yml`.
+- **RFP stays on Processing:** inspect `docker compose logs -f worker` and restart the worker with `docker compose restart worker`. If the job did not resume, reset and enqueue that RFP from the Django shell:
+
+  ```python
+  from tenders.models import Rfp
+  from tenders.tasks import process_rfp
+  rfp = Rfp.objects.get(pk=<RFP_ID>)
+  rfp.status = "queued"
+  rfp.save(update_fields=["status"])
+  process_rfp.delay(rfp.pk)
+  ```
+
+- **AI returns 429 or 503:** wait and retry, or change `OPENAI_MODEL` to another model available to your provider and key. Free-tier quotas can be limited.
+- **Model not found (404):** check the configured model name and choose a model supported by your provider.
+- **Live room is offline:** confirm the backend is running and check `docker compose logs -f backend` for errors.
+
+## Project structure
+
+```text
+backend/
+  config/settings.py             Django, database, Channels, and Celery settings
+  tenders/models.py               RFP, requirement, library, proposal, and notification models
+  tenders/tasks.py                 Document processing, scoring, drafting, and reminders
+  tenders/services/                OCR, analysis, RAG, LLM, and proposal drafting
+  tenders/consumers.py             Live proposal WebSocket consumer
+frontend/
+  src/pages/                      Login, profile, library, RFP, and proposal screens
+docker-compose.yml                Local services
+.env.example                      Safe configuration variable names and placeholders
+```
+
+## Security notes
+
+- Never commit `.env`, database dumps, or uploaded-document backups.
+- If an API key leaks, revoke or rotate it with its provider.
+- Uploaded documents are sent to the AI provider configured for the app. Use a paid or private AI plan for confidential client documents.
+- Registration is open in this version.
+
+## Known limitations and next steps
+
+- Password reset email is not implemented.
+- The live room uses an in-memory Channels layer for a single backend process. Configure `CHANNEL_LAYER=redis` with `REDIS_URL` when scaling to multiple backend processes.
+- Free AI plans have rate and usage limits.
+- AI-generated proposal drafts must be reviewed by a human before sending to a client.
+
+## Author
+
+Fiza Saeed
