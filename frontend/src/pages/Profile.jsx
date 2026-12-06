@@ -28,6 +28,9 @@ export default function Profile() {
   const [loadError, setLoadError] = useState("");
   const [fullName, setFullName] = useState("");
   const [savingName, setSavingName] = useState(false);
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [savingWorkspace, setSavingWorkspace] = useState(false);
+  const [changingInvite, setChangingInvite] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -41,6 +44,7 @@ export default function Profile() {
       const result = await api.get("/auth/me/");
       setProfile(result);
       setFullName(result.full_name);
+      setWorkspaceName(result.workspace?.name || "");
       updateUser(result);
     } catch (error) {
       setLoadError(error.message);
@@ -100,6 +104,46 @@ export default function Profile() {
     }
   };
 
+  const saveWorkspace = async (event) => {
+    event.preventDefault();
+    setSavingWorkspace(true);
+    try {
+      await api.patch("/auth/workspace/", { name: workspaceName });
+      await loadProfile();
+      toast("Workspace name updated.", "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setSavingWorkspace(false);
+    }
+  };
+
+  const copyInvite = async () => {
+    try {
+      await navigator.clipboard.writeText(profile.workspace.invite_code);
+      toast("Invite code copied.", "success");
+    } catch {
+      toast("Could not copy the invite code. Select and copy it manually.", "error");
+    }
+  };
+
+  const regenerateInvite = async () => {
+    if (!window.confirm("Generate a new invite code? The current code will stop working.")) return;
+    setChangingInvite(true);
+    try {
+      const result = await api.post("/auth/workspace/", {});
+      setProfile((current) => ({
+        ...current,
+        workspace: { ...current.workspace, invite_code: result.invite_code },
+      }));
+      toast("A new invite code is ready.", "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setChangingInvite(false);
+    }
+  };
+
   const signOut = () => {
     logout();
     navigate("/login");
@@ -151,6 +195,33 @@ export default function Profile() {
         ))}
       </div>
 
+      <section className="card pad workspace-card">
+        <div className="card-head"><h3>Workspace</h3></div>
+        <form className="workspace-name-form" onSubmit={saveWorkspace}>
+          <label className="field">Workspace name
+            <input className="input" value={workspaceName} maxLength={255} onChange={(event) => setWorkspaceName(event.target.value)} required />
+          </label>
+          <button className="btn primary" disabled={savingWorkspace || !workspaceName.trim()}>
+            {savingWorkspace ? <Spinner /> : "Save name"}
+          </button>
+        </form>
+        <h4>Members</h4>
+        <ul className="workspace-members">
+          {profile.workspace.members.map((member) => (
+            <li key={member.id}>{member.full_name} <span className="muted">@{member.username}</span></li>
+          ))}
+        </ul>
+        <label className="field">Invite code
+          <div className="invite-code-row">
+            <input className="input invite-code" value={profile.workspace.invite_code} readOnly />
+            <button type="button" className="btn" onClick={copyInvite}>Copy</button>
+            <button type="button" className="btn" onClick={regenerateInvite} disabled={changingInvite}>
+              {changingInvite ? <Spinner /> : "Generate new code"}
+            </button>
+          </div>
+        </label>
+      </section>
+
       <section className="card profile-recent">
         <div className="card-head"><h3>My recent RFPs</h3></div>
         {profile.recent_rfps.length === 0 ? (
@@ -165,7 +236,7 @@ export default function Profile() {
                 <Link to={`/rfps/${rfp.id}`} className="profile-rfp-title wrap-anywhere">{rfp.title}</Link>
                 <StatusBadge status={rfp.status} />
                 <DeadlineChip days={rfp.days_left} submitted={rfp.is_submitted} />
-                <ScoreMeter score={rfp.avg_fit} />
+                <ScoreMeter score={rfp.avg_fit} basic={rfp.ai_unavailable} />
               </li>
             ))}
           </ul>

@@ -1,10 +1,52 @@
 import io
+import logging
 import os
 import re
+import tempfile
+from pathlib import Path
 
 import fitz  # PyMuPDF
 import pytesseract
 from PIL import Image
+
+log = logging.getLogger(__name__)
+
+
+def looks_like_rfp_text(text):
+    normalized = re.sub(r"\s+", " ", text).lower()
+    strong_phrases = (
+        "request for proposal",
+        "request for proposals",
+        "invitation to bid",
+        "invitation for bids",
+        "request for quotation",
+        "tender document",
+    )
+    if any(phrase in normalized for phrase in strong_phrases):
+        return True
+
+    repeated_obligations = len(re.findall(r"\b(?:shall|must|required to)\s+submit\b", normalized))
+    rfp_signals = len(re.findall(r"\b(?:bidders?|submission deadline|proposal submission|tender|procurement)\b", normalized))
+    return repeated_obligations >= 3 and rfp_signals >= 2
+
+
+def upload_looks_like_rfp(upload):
+    extension = os.path.splitext(upload.name)[1].lower()
+    original_position = upload.tell()
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / f"document{extension}"
+            upload.seek(0)
+            with path.open("wb") as target:
+                for chunk in upload.chunks():
+                    target.write(chunk)
+            text, _pages, _ocr_pages = extract_text(str(path))
+            return looks_like_rfp_text(text)
+    except Exception:  # noqa: BLE001
+        log.exception("RFP detection skipped for library upload")
+        return False
+    finally:
+        upload.seek(original_position)
 
 
 def extract_text(path, progress=None):
@@ -21,7 +63,7 @@ def extract_text(path, progress=None):
             for row in table.rows:
                 parts.append(" | ".join(c.text.strip() for c in row.cells))
         return "\n".join(parts), 1, 0
-    if ext in {".txt", ".md"}:
+    if ext == ".txt":
         with open(path, encoding="utf-8", errors="ignore") as fh:
             return fh.read(), 1, 0
     if ext in {".png", ".jpg", ".jpeg"}:
@@ -30,7 +72,13 @@ def extract_text(path, progress=None):
 
 
 def _pdf(path, progress):
-    doc = fitz.open(path)
+    try:
+        doc = fitz.open(path)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("This PDF is damaged or could not be opened. Repair it and upload it again.") from exc
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError("This PDF is password protected. Remove the password and upload it again.")
     total = len(doc)
     pages, ocr_pages = [], 0
     for number, page in enumerate(doc, 1):
@@ -45,6 +93,17 @@ def _pdf(path, progress):
         pages.append(text)
     doc.close()
     return "\n\n".join(pages), total, ocr_pages
+
+
+def friendly_processing_error(exc):
+    message = str(exc).lower()
+    if "password protected" in message or "password" in message or "encrypted" in message:
+        return "This PDF is password protected. Remove the password and upload it again."
+    if "no readable text" in message:
+        return "No readable text was found. Check that the document is not blank or image-only, then upload it again."
+    if "damaged" in message or "could not be opened" in message or "filedataerror" in message:
+        return "This PDF is damaged or could not be opened. Repair it and upload it again."
+    return "The document could not be processed. Check that it is readable and upload it again."
 
 
 def chunk_text(text, size=700):

@@ -12,6 +12,8 @@ function Bell() {
   const [data, setData] = useState({ unread: 0, items: [] });
   const box = useRef(null);
   const previousUnread = useRef(null);
+  const loadFailed = useRef(false);
+  const [markingRead, setMarkingRead] = useState(false);
   const timers = useRef(new Set());
 
   const load = async () => {
@@ -21,9 +23,11 @@ function Bell() {
         toast("New deadline reminder");
       }
       previousUnread.current = next.unread;
+      loadFailed.current = false;
       setData(next);
-    } catch {
-      // The bell can retry on its next poll.
+    } catch (error) {
+      if (!loadFailed.current) toast(error.message, "error");
+      loadFailed.current = true;
     }
   };
   const scheduleLoad = (delay) => {
@@ -66,14 +70,21 @@ function Bell() {
     const next = !open;
     setOpen(next);
     if (next && data.unread) {
-      await api.post("/notifications/read/").catch(() => {});
-      scheduleLoad(1500);
+      setMarkingRead(true);
+      try {
+        await api.post("/notifications/read/");
+        scheduleLoad(1500);
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        setMarkingRead(false);
+      }
     }
   };
 
   return (
     <div className="bell" ref={box}>
-      <button className="icon-btn" onClick={toggle} aria-label="Deadline reminders">
+      <button className="icon-btn" onClick={toggle} disabled={markingRead} aria-label="Deadline reminders">
         <Icon name="bell" size={20} />
         {data.unread > 0 && <span className="bell-count">{data.unread}</span>}
       </button>
@@ -106,6 +117,7 @@ export default function Layout() {
           <span className="brand-mark">T</span>
           <span>TenderIQ</span>
         </div>
+        <div className="side-workspace" title={user.workspace?.name}>{user.workspace?.name || "Workspace"}</div>
         <nav>
           <NavLink to="/" end><Icon name="home" />Dashboard</NavLink>
           <NavLink to="/rfps"><Icon name="file" />RFPs</NavLink>

@@ -10,7 +10,22 @@ def display_name(user):
     return (user.get_full_name() or user.first_name or user.username) if user else ""
 
 
-class RfpSerializer(serializers.ModelSerializer):
+ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
+MAX_UPLOAD_SIZE = 25 * 1024 * 1024
+
+
+class ValidatedUploadSerializerMixin:
+    def validate_file(self, value):
+        extension = os.path.splitext(value.name)[1].lower()
+        if extension not in ALLOWED_UPLOAD_EXTENSIONS:
+            raise serializers.ValidationError("Choose a PDF, DOCX, TXT, PNG, JPG or JPEG file.")
+        if value.size > MAX_UPLOAD_SIZE:
+            raise serializers.ValidationError("The file is larger than 25 MB. Choose a smaller file.")
+        return value
+
+
+class RfpSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer):
+    file = serializers.FileField(write_only=True)
     owner_name = serializers.SerializerMethodField()
     req_total = serializers.SerializerMethodField()
     req_mandatory = serializers.SerializerMethodField()
@@ -25,18 +40,23 @@ class RfpSerializer(serializers.ModelSerializer):
             "id", "title", "file", "file_name", "status", "progress", "error", "summary", "issuer",
             "deadline", "days_left", "is_submitted", "page_count", "ocr_pages", "owner_name",
             "req_total", "req_mandatory", "avg_fit", "proposal_id", "created_at",
+            "ai_unavailable",
         ]
-        read_only_fields = ["status", "progress", "error", "summary", "issuer", "page_count", "ocr_pages"]
+        read_only_fields = ["status", "progress", "error", "summary", "issuer", "page_count", "ocr_pages", "ai_unavailable"]
         extra_kwargs = {"title": {"required": False, "allow_blank": True}}
 
     def get_owner_name(self, obj):
         return display_name(obj.owner)
 
     def get_req_total(self, obj):
-        return getattr(obj, "req_total", None) if hasattr(obj, "req_total") else obj.requirements.count()
+        return getattr(obj, "req_total", None) if hasattr(obj, "req_total") else obj.requirements.exclude(category="Information").count()
 
     def get_req_mandatory(self, obj):
-        return getattr(obj, "req_mandatory", None) if hasattr(obj, "req_mandatory") else obj.requirements.filter(mandatory=True).count()
+        return (
+            getattr(obj, "req_mandatory", None)
+            if hasattr(obj, "req_mandatory")
+            else obj.requirements.filter(mandatory=True).exclude(category="Information").count()
+        )
 
     def get_avg_fit(self, obj):
         value = getattr(obj, "avg_fit", None)
@@ -67,19 +87,20 @@ class RequirementSerializer(serializers.ModelSerializer):
         model = Requirement
         fields = [
             "id", "order", "text", "category", "mandatory", "fit_score", "fit_reason",
-            "matched_sources", "compliance_status", "notes",
+            "fit_is_basic", "matched_sources", "compliance_status", "notes",
         ]
-        read_only_fields = ["order", "text", "category", "mandatory", "fit_score", "fit_reason", "matched_sources"]
+        read_only_fields = ["order", "text", "category", "mandatory", "fit_score", "fit_is_basic", "fit_reason", "matched_sources"]
 
 
-class CapabilityDocSerializer(serializers.ModelSerializer):
+class CapabilityDocSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer):
+    file = serializers.FileField(write_only=True)
     chunk_count = serializers.SerializerMethodField()
     file_name = serializers.SerializerMethodField()
 
     class Meta:
         model = CapabilityDoc
-        fields = ["id", "title", "doc_type", "file", "file_name", "status", "progress", "error", "chunk_count", "created_at"]
-        read_only_fields = ["status", "progress", "error"]
+        fields = ["id", "title", "doc_type", "file", "file_name", "status", "progress", "error", "looks_like_rfp", "chunk_count", "created_at"]
+        read_only_fields = ["status", "progress", "error", "looks_like_rfp"]
         extra_kwargs = {"title": {"required": False, "allow_blank": True}}
 
     def get_chunk_count(self, obj):
@@ -116,7 +137,9 @@ class ProposalSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Proposal
-        fields = ["id", "title", "status", "progress", "error", "rfp_id", "rfp_title", "deadline", "sections", "updated_at"]
+        fields = ["id", "title", "status", "progress", "error", "ai_unavailable", "rfp_id", "rfp_title", "deadline", "sections", "updated_at"]
+
+
 
 
 class NotificationSerializer(serializers.ModelSerializer):

@@ -11,7 +11,6 @@ export default defineConfig({
     watch: { usePolling: true },
     proxy: {
       "/api": { target },
-      "/media": { target },
       "/ws": { target, ws: true },
     },
   },

@@ -7,6 +7,7 @@ Teams can draft proposal sections, receive escalating deadline reminders, and ed
 ## Features
 
 - Account registration, login, and user profile.
+- Separate team workspaces, invite-code joining, and shared team data.
 - Capability library for company profiles, certificates, and past proposals, with semantic search.
 - RFP upload with text extraction and OCR for scanned documents.
 - Requirement extraction into a checklist with category and mandatory flag.
@@ -54,6 +55,8 @@ Teams can draft proposal sections, receive escalating deadline reminders, and ed
 
    The current `.env.example` lists `LLM_PROVIDER`, `OPENAI_API_KEY`, and `OPENAI_MODEL`, but not `OPENAI_BASE_URL`, `EMBEDDING_BACKEND`, or `EMBEDDING_MODEL`; add those supported settings manually to your local `.env` if using Gemini and API embeddings. Without API embeddings, the app uses its built-in local hashing embeddings. Other configured chat providers are `anthropic` (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`) and `bedrock` (`BEDROCK_MODEL`, `AWS_REGION`). `openai` can also use OpenAI directly.
 
+   `ALLOW_REGISTRATION=true` permits self-service account creation (the default). Set `ALLOW_REGISTRATION=false` to disable new registrations; existing users can still sign in, and an administrator can create accounts from the command line.
+
 4. Build and start the services:
 
    ```powershell
@@ -67,7 +70,7 @@ Stop the services with `docker compose down`. For later runs, use `docker compos
 
 ## First use
 
-1. Create an account and sign in.
+1. Create an account and sign in, or ask your administrator for an account if registration is disabled. A new account starts with a private workspace; use an invite code to join an existing team's workspace.
 2. Upload company profiles, certificates, and past proposals to the **Capability library**; wait for indexing to finish.
 3. Upload an RFP, including a scanned PDF if needed.
 4. Review the extracted checklist, fit scores, reasons, and evidence.
@@ -87,6 +90,8 @@ docker compose logs -f worker
 docker compose logs -f frontend
 ```
 
+The optional manual LLM provider probe is at `backend/tools/llm_probe.py`. It makes live requests to the configured provider and is not part of Django's automated test suite.
+
 Re-score an RFP after adding or changing capability documents:
 
 ```powershell
@@ -100,7 +105,7 @@ from tenders.tasks import rescore_rfp
 rescore_rfp.delay(<RFP_ID>)
 ```
 
-Create a demo user without putting a password in a command or this README:
+Create a user from the command line without putting a password in a command or this README:
 
 ```powershell
 docker compose exec backend python manage.py shell
@@ -116,6 +121,16 @@ get_user_model().objects.create_user(
     password=getpass("Password: "),
 )
 ```
+
+Move a user to a new empty workspace, or join a uniquely named existing workspace:
+
+```powershell
+docker compose exec backend python manage.py move_user USERNAME
+docker compose exec backend python manage.py move_user USERNAME --new-workspace "Company Team"
+docker compose exec backend python manage.py move_user USERNAME --workspace "Existing Team"
+```
+
+The first migration creates a **Default workspace** for existing users and data. New sign-ups create their own workspace unless they provide a valid invite code. Workspace members share RFPs, capability documents, proposals, and reminders; different workspaces are isolated.
 
 Back up and restore the PostgreSQL database using the database container's configured user and database:
 
@@ -164,7 +179,7 @@ docker-compose.yml                Local services
 - Never commit `.env`, database dumps, or uploaded-document backups.
 - If an API key leaks, revoke or rotate it with its provider.
 - Uploaded documents are sent to the AI provider configured for the app. Use a paid or private AI plan for confidential client documents.
-- Registration is open in this version.
+- Self-service registration is controlled by `ALLOW_REGISTRATION` and is enabled by default.
 
 ## Known limitations and next steps
 

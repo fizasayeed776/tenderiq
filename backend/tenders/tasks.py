@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from .models import CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp
 from .services import analysis, drafting, rag
-from .services.documents import extract_text
+from .services.documents import extract_text, friendly_processing_error
 
 log = logging.getLogger(__name__)
 
@@ -43,15 +43,23 @@ def process_rfp(rfp_id):
         progress("Extracting requirements")
         reqs = analysis.extract_requirements(text, progress)
         rfp.requirements.all().delete()
-        Requirement.objects.bulk_create([Requirement(rfp=rfp, order=i, **r) for i, r in enumerate(reqs)])
+        Requirement.objects.bulk_create(
+            [Requirement(rfp=rfp, workspace_id=rfp.workspace_id, order=i, **r) for i, r in enumerate(reqs)]
+        )
 
         progress("Scoring fit against capability library")
-        rag.score_requirements(rfp, progress)
-        _set(rfp, status="ready", progress="Done")
+        basic_matching = rag.score_requirements(rfp, progress)
+        _set(rfp, status="ready", progress="Done", error="", ai_unavailable=basic_matching)
+        Proposal.objects.filter(rfp=rfp).update(ai_unavailable=basic_matching)
+        log.info(
+            "process_rfp completed: RFP %s in workspace %s is Ready",
+            rfp.id,
+            rfp.workspace_id,
+        )
         check_deadlines.delay()
     except Exception as exc:  # noqa: BLE001
-        log.exception("process_rfp failed")
-        _set(rfp, status="failed", error=str(exc)[:500], progress="")
+        log.exception("process_rfp failed for RFP %s in workspace %s", rfp.id, rfp.workspace_id)
+        _set(rfp, status="failed", error=friendly_processing_error(exc), progress="")
 
 
 @shared_task
@@ -62,11 +70,17 @@ def rescore_rfp(rfp_id):
         return
     try:
         _set(rfp, status="processing", progress="Re-scoring requirements")
-        rag.score_requirements(rfp, lambda m: _set(rfp, progress=m[:250]))
-        _set(rfp, status="ready", progress="Done")
+        basic_matching = rag.score_requirements(rfp, lambda m: _set(rfp, progress=m[:250]))
+        _set(rfp, status="ready", progress="Done", error="", ai_unavailable=basic_matching)
+        Proposal.objects.filter(rfp=rfp).update(ai_unavailable=basic_matching)
     except Exception as exc:  # noqa: BLE001
         log.exception("rescore failed")
-        _set(rfp, status="failed", error=str(exc)[:500], progress="")
+        _set(
+            rfp,
+            status="ready",
+            error="Re-scoring did not complete. Your previous fit scores are unchanged. Please try again.",
+            progress="",
+        )
 
 
 @shared_task
@@ -81,7 +95,7 @@ def index_document(doc_id):
         _set(doc, status="ready", progress="")
     except Exception as exc:  # noqa: BLE001
         log.exception("index_document failed")
-        _set(doc, status="failed", error=str(exc)[:500], progress="")
+        _set(doc, status="failed", error=friendly_processing_error(exc), progress="")
 
 
 @shared_task
@@ -93,15 +107,31 @@ def draft_proposal(rfp_id):
         return
     try:
         reqs = list(rfp.requirements.all())
-        proposal.sections.all().delete()
+        sections = []
         for i, (title, instruction) in enumerate(drafting.SECTIONS):
             _set(proposal, status="drafting", progress=f"Writing section {i + 1} of {len(drafting.SECTIONS)}: {title}")
             content = drafting.write_section(title, instruction, rfp, reqs)
-            ProposalSection.objects.create(proposal=proposal, order=i, title=title, content=content)
-        _set(proposal, status="ready", progress="", error="")
+            content = drafting.remove_citation_markers(content)
+            sections.append(
+                ProposalSection(
+                    proposal=proposal,
+                    workspace_id=rfp.workspace_id,
+                    order=i,
+                    title=title,
+                    content=content,
+                )
+            )
+        proposal.sections.all().delete()
+        ProposalSection.objects.bulk_create(sections)
+        _set(proposal, status="ready", progress="", error="", ai_unavailable=rfp.ai_unavailable)
     except Exception as exc:  # noqa: BLE001
         log.exception("draft_proposal failed")
-        _set(proposal, status="failed", error=str(exc)[:500], progress="")
+        _set(
+            proposal,
+            status="ready" if proposal.sections.exists() else "failed",
+            error="The new draft could not be completed. Your previous proposal content is unchanged.",
+            progress="",
+        )
 
 
 ESCALATION = (7, 3, 1, 0)  # days before the deadline
@@ -112,7 +142,6 @@ LEVELS = {1: "info", 2: "warning", 3: "urgent", 4: "critical"}
 def check_deadlines():
     """Escalating reminders: 7 days (info) -> 3 days (warning) -> 1 day (urgent) -> due/overdue (critical)."""
     today = timezone.localdate()
-    users = list(get_user_model().objects.filter(is_active=True))
     for rfp in Rfp.objects.filter(deadline__isnull=False, is_submitted=False):
         days_left = (rfp.deadline - today).days
         stage = sum(1 for t in ESCALATION if days_left <= t)
@@ -127,7 +156,20 @@ def check_deadlines():
         else:
             when = f"deadline passed {-days_left} day(s) ago"
         message = f"{rfp.title or 'RFP'} {when} ({rfp.deadline:%d %b %Y})."
+        users = get_user_model().objects.filter(
+            is_active=True,
+            workspace_membership__workspace_id=rfp.workspace_id,
+        )
         Notification.objects.bulk_create(
-            [Notification(user=u, rfp=rfp, message=message, level=LEVELS[stage]) for u in users]
+            [
+                Notification(
+                    user=u,
+                    rfp=rfp,
+                    workspace_id=rfp.workspace_id,
+                    message=message,
+                    level=LEVELS[stage],
+                )
+                for u in users
+            ]
         )
         _set(rfp, reminder_stage=stage)

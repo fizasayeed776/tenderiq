@@ -26,6 +26,7 @@ a:hover{text-decoration:underline}
 .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;color:#fff;padding:0 8px 22px}
 .brand-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:var(--teal);color:#fff;font-weight:800}
 .side nav{display:flex;flex-direction:column;gap:4px;min-width:0}
+.side-workspace{color:#9db0be;font-size:12px;padding:0 12px 18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .side nav a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:9px;color:#c7d3dc;font-weight:600;text-decoration:none}
 .side nav a:hover{background:var(--ink2);color:#fff}
 .side nav a.active{background:var(--teal);color:#fff}
@@ -69,6 +70,33 @@ textarea.input{resize:vertical}
 .check{display:flex;align-items:center;gap:7px;font-weight:700;font-size:13px;cursor:pointer}
 .form-error{background:var(--red-l);color:var(--red);padding:10px 13px;border-radius:9px;font-weight:600;margin:0 0 14px}
 .notice{background:var(--amber-l);color:#6b4600;padding:11px 15px;border-radius:10px;margin:0 0 18px;font-weight:600}
+.upload-warning{margin-top:14px}
+.upload-warning-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap}
+.inline-retry{border:0;background:transparent;color:inherit;text-decoration:underline;font:inherit;font-weight:700;cursor:pointer;margin-left:6px}
+.tag.information{background:var(--blue-l);color:var(--blue)}
+.basic-score{font-size:10px;font-weight:700;color:var(--amber);background:var(--amber-l);padding:1px 5px;border-radius:5px;text-transform:uppercase}
+.fatal-error{min-height:100%;display:grid;place-items:center;padding:24px}
+.fatal-error .card{max-width:520px}
+.fatal-error h1{margin-bottom:8px}
+.fatal-error p{margin-bottom:18px}
+.load-error{max-width:620px;margin:48px auto}
+.admin-account-note{text-align:center;margin-top:12px}
+.workspace-invite-toggle{margin:0 0 14px}
+.workspace-card{margin-bottom:18px}
+.workspace-card h4{margin:18px 0 8px}
+.workspace-name-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:end}
+.workspace-name-form .field{margin-bottom:14px}
+.workspace-members{list-style:none;padding:0;margin:0 0 16px}
+.workspace-members li{padding:7px 0;border-bottom:1px solid var(--line)}
+.invite-code-row{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.invite-code{flex:1;min-width:180px;margin:0!important;font-family:monospace}
+.get-started{margin:0 0 18px}
+.get-started h2{margin-bottom:4px}
+.get-started ol{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:10px}
+.get-started li{display:flex;align-items:center;gap:10px}
+.get-started li>span{display:grid;place-items:center;width:25px;height:25px;border:1px solid var(--line);border-radius:50%;font-weight:800;color:var(--teal)}
+.get-started li.complete>span{background:var(--green-l);border-color:var(--green-l);color:var(--green)}
+.get-started li.complete a{color:var(--muted);text-decoration:line-through}
 .spinner{display:inline-block;border:2.5px solid rgba(120,140,155,.35);border-top-color:var(--teal);border-radius:50%;animation:spin .8s linear infinite}
 .btn.primary .spinner{border-color:rgba(255,255,255,.4);border-top-color:#fff}
 @keyframes spin{to{transform:rotate(360deg)}}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, tokens } from "../api";
+import { api, friendlyProposalError, tokens } from "../api";
 import { useAuth } from "../auth";
 import { Icon, Spinner, fmtDate, initials, useToast } from "../components/ui";
 
@@ -14,6 +14,9 @@ export default function ProposalRoom() {
   const [typing, setTyping] = useState({});
   const [conn, setConn] = useState("connecting");
   const [save, setSave] = useState("saved");
+  const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [exporting, setExporting] = useState(false);
   const ws = useRef(null);
   const debounce = useRef({});
   const lastTyping = useRef(0);
@@ -26,16 +29,17 @@ export default function ProposalRoom() {
       try {
         const p = await api.get(`/proposals/${id}/`);
         if (stop) return;
+        setLoadError("");
         setProposal((prev) => (prev && p.status === "ready" && prev.status === "ready" ? prev : p));
         if (p.status === "ready") setActive((a) => a ?? p.sections[0]?.id ?? null);
         if (p.status === "drafting") timer = setTimeout(tick, 2000);
       } catch (e) {
-        if (!stop) toast(e.message, "error");
+        if (!stop) setLoadError(e.message);
       }
     };
     tick();
     return () => { stop = true; clearTimeout(timer); };
-  }, [id, toast]);
+  }, [id, retry]);
 
   // ---- live connection
   const ready = proposal?.status === "ready";
@@ -77,9 +81,11 @@ export default function ProposalRoom() {
     if (sock && sock.readyState === 1) {
       sock.send(JSON.stringify({ type: "edit", section_id: sectionId, content }));
     } else {
-      api.patch(`/sections/${sectionId}/`, { content }).then(() => setSave("saved")).catch(() => setSave("error"));
+      api.patch(`/sections/${sectionId}/`, { content })
+        .then(() => setSave("saved"))
+        .catch((error) => { setSave("error"); toast(error.message, "error"); });
     }
-  }, []);
+  }, [toast]);
 
   const edit = (section, content) => {
     setProposal((p) => ({ ...p, sections: p.sections.map((s) => (s.id === section.id ? { ...s, content } : s)) }));
@@ -94,6 +100,7 @@ export default function ProposalRoom() {
   };
 
   const exportDocx = async () => {
+    setExporting(true);
     try {
       const blob = await api.blob(`/proposals/${id}/export/`);
       const a = document.createElement("a");
@@ -102,18 +109,28 @@ export default function ProposalRoom() {
       a.click();
     } catch (e) {
       toast(e.message, "error");
+    } finally {
+      setExporting(false);
     }
   };
 
-  if (!proposal) return <div className="center-block"><Spinner size={26} /></div>;
+  if (!proposal) return loadError ? (
+    <section className="card pad load-error">
+      <h2>Proposal unavailable</h2>
+      <p className="form-error">{loadError}</p>
+      <button className="btn primary" onClick={() => setRetry((n) => n + 1)}><Icon name="refresh" />Try again</button>
+    </section>
+  ) : <div className="center-block"><Spinner size={26} /></div>;
 
   if (proposal.status !== "ready") {
     return (
       <>
         <Link to={`/rfps/${proposal.rfp_id}`} className="back">← Back to RFP</Link>
+        <div className="notice proposal-warning">AI draft: check every number and claim before sending to the client.</div>
+        {proposal.ai_unavailable && <div className="notice">AI was unavailable, basic matching was used. Use Re-score later.</div>}
         <div className="card progress-card big">
           {proposal.status === "failed" ? (
-            <div><b>Drafting failed</b><p className="small">{proposal.error}</p></div>
+            <div><b>Drafting failed</b><p className="small">{friendlyProposalError(proposal.error)}</p></div>
           ) : (
             <>
               <Spinner size={26} />
@@ -134,6 +151,10 @@ export default function ProposalRoom() {
   return (
     <>
       <Link to={`/rfps/${proposal.rfp_id}`} className="back">← Back to RFP</Link>
+      <div className="notice proposal-warning">AI draft: check every number and claim before sending to the client.</div>
+      {proposal.ai_unavailable && <div className="notice">AI was unavailable, basic matching was used. Use Re-score later.</div>}
+      {loadError && <div className="form-error">{loadError} <button className="inline-retry" onClick={() => setRetry((n) => n + 1)}>Try again</button></div>}
+      {proposal.error && <div className="form-error">{friendlyProposalError(proposal.error)}</div>}
       <div className="page-head">
         <div>
           <h1 className="wrap-anywhere">{proposal.title}</h1>
@@ -149,7 +170,7 @@ export default function ProposalRoom() {
             {others.map((u) => <span key={u.id} className="avatar" title={u.name}>{initials(u.name)}</span>)}
             <span className="muted small">{others.length ? `${others.length + 1} here` : "Only you"}</span>
           </div>
-          <button className="btn" onClick={exportDocx}><Icon name="download" />Export Word</button>
+          <button className="btn" onClick={exportDocx} disabled={exporting}>{exporting ? <Spinner /> : <Icon name="download" />}Export Word</button>
         </div>
       </div>
 
@@ -179,7 +200,7 @@ export default function ProposalRoom() {
               <p className="muted small">Text in [To be confirmed: …] needs a fact from your team. Changes appear instantly for everyone in this room.</p>
             </>
           ) : (
-            <p className="muted">Choose a section.</p>
+            <p className="muted">{proposal.sections.length ? "Choose a section." : "No proposal sections are available yet. Try drafting the proposal again from its RFP page."}</p>
           )}
         </section>
       </div>

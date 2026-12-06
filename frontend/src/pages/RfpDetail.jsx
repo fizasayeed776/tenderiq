@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../api";
+import { api, friendlyDocumentError } from "../api";
 import { DeadlineChip, Empty, Icon, ScoreMeter, Spinner, StatusBadge, fmtDate, useToast } from "../components/ui";
 import { requestNotificationRefresh } from "../notifications";
 
@@ -24,11 +24,16 @@ export default function RfpDetail() {
   const [open, setOpen] = useState(null);
   const [nonce, setNonce] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [savingRfp, setSavingRfp] = useState(false);
+  const [savingReq, setSavingReq] = useState(null);
+  const [downloadingFile, setDownloadingFile] = useState(false);
+  const [loadError, setLoadError] = useState("");
 
   const load = useCallback(async () => {
     const r = await api.get(`/rfps/${id}/`);
     setRfp(r);
     if (r.status === "ready") setReqs(await api.get(`/rfps/${id}/requirements/`));
+    setLoadError("");
     return r;
   }, [id]);
 
@@ -39,7 +44,7 @@ export default function RfpDetail() {
         const r = await load();
         if (!stop && (r.status === "queued" || r.status === "processing")) timer = setTimeout(tick, 2500);
       } catch (e) {
-        if (!stop) toast(e.message, "error");
+        if (!stop) setLoadError(e.message);
       }
     };
     tick();
@@ -59,20 +64,37 @@ export default function RfpDetail() {
     [reqs, filter, category, q]
   );
 
-  if (!rfp) return <div className="center-block"><Spinner size={26} /></div>;
+  if (!rfp) return loadError ? (
+    <section className="card pad load-error">
+      <h2>RFP unavailable</h2>
+      <p className="form-error">{loadError}</p>
+      <button className="btn primary" onClick={() => setNonce((n) => n + 1)}><Icon name="refresh" />Try again</button>
+    </section>
+  ) : <div className="center-block"><Spinner size={26} /></div>;
 
   const patchRfp = async (body) => {
+    setSavingRfp(true);
     try {
       await api.patch(`/rfps/${id}/`, body);
       requestNotificationRefresh();
     } catch (e) {
       toast(e.message, "error");
+    } finally {
+      setSavingRfp(false);
+      load().catch((e) => setLoadError(e.message));
     }
-    load();
   };
   const patchReq = async (r, body) => {
     setReqs((list) => list.map((x) => (x.id === r.id ? { ...x, ...body } : x)));
-    api.patch(`/requirements/${r.id}/`, body).catch((e) => toast(e.message, "error"));
+    setSavingReq(r.id);
+    try {
+      await api.patch(`/requirements/${r.id}/`, body);
+    } catch (e) {
+      toast(e.message, "error");
+      try { setReqs(await api.get(`/rfps/${id}/requirements/`)); } catch (reloadError) { toast(reloadError.message, "error"); }
+    } finally {
+      setSavingReq(null);
+    }
   };
   const action = async (name, message) => {
     setBusy(true);
@@ -84,7 +106,28 @@ export default function RfpDetail() {
     if (rfp.proposal_id && !window.confirm("This replaces the existing draft, including any edits. Continue?")) return;
     setBusy(true);
     try { const res = await api.post(`/rfps/${id}/draft/`); nav(`/proposals/${res.proposal_id}`); }
-    catch (e) { toast(e.message, "error"); setBusy(false); }
+    catch (e) { toast(e.message, "error"); }
+    finally { setBusy(false); }
+  };
+  const reanalyse = () => {
+    if (!window.confirm("Re-analyse this RFP? This replaces the checklist and clears all compliance statuses and notes.")) return;
+    action("reprocess", "Re-analysing the RFP.");
+  };
+  const downloadFile = async () => {
+    setDownloadingFile(true);
+    try {
+      const blob = await api.blob(`/rfps/${id}/file/`);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      const extension = rfp.file_name?.split(".").pop();
+      link.download = `${rfp.title || "rfp"}${extension ? `.${extension}` : ""}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setDownloadingFile(false);
+    }
   };
   const exportCsv = () => {
     const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -98,8 +141,9 @@ export default function RfpDetail() {
   };
 
   const processing = rfp.status === "queued" || rfp.status === "processing";
-  const gaps = reqs.filter((r) => r.fit_score !== null && r.fit_score < 40).length;
-  const done = reqs.filter((r) => r.compliance_status === "compliant").length;
+  const actionableReqs = reqs.filter((r) => r.category !== "Information");
+  const gaps = actionableReqs.filter((r) => r.fit_score !== null && r.fit_score < 40).length;
+  const done = actionableReqs.filter((r) => r.compliance_status === "compliant").length;
 
   return (
     <>
@@ -116,14 +160,18 @@ export default function RfpDetail() {
         </div>
         <div className="actions">
           <label className="inline-field">Deadline
-            <input className="input" type="date" value={rfp.deadline || ""} onChange={(e) => patchRfp({ deadline: e.target.value || null })} />
+            <input className="input" type="date" value={rfp.deadline || ""} disabled={savingRfp} onChange={(e) => patchRfp({ deadline: e.target.value || null })} />
           </label>
           <label className="check">
-            <input type="checkbox" checked={rfp.is_submitted} onChange={(e) => patchRfp({ is_submitted: e.target.checked })} />
+            <input type="checkbox" checked={rfp.is_submitted} disabled={savingRfp} onChange={(e) => patchRfp({ is_submitted: e.target.checked })} />
             Submitted
           </label>
         </div>
       </div>
+
+      {loadError && <div className="form-error">{loadError} <button className="inline-retry" onClick={() => setNonce((n) => n + 1)}>Try again</button></div>}
+      {rfp.ai_unavailable && <div className="notice">AI was unavailable, basic matching was used. Use Re-score later.</div>}
+      {rfp.status === "ready" && rfp.error && <div className="form-error">Re-scoring did not complete. Your previous fit scores are unchanged. Please try again.</div>}
 
       {processing && (
         <div className="card progress-card">
@@ -139,7 +187,7 @@ export default function RfpDetail() {
         <div className="card fail-card">
           <div>
             <b>This RFP could not be processed</b>
-            <p className="small">{rfp.error || "Unknown error."}</p>
+            <p className="small">{friendlyDocumentError(rfp.error)}</p>
           </div>
           <button className="btn" onClick={() => action("reprocess", "Processing again.")} disabled={busy}><Icon name="refresh" />Try again</button>
         </div>
@@ -153,7 +201,9 @@ export default function RfpDetail() {
               <button className={tab === "summary" ? "on" : ""} onClick={() => setTab("summary")}>Summary</button>
             </div>
             <div className="actions">
-              <button className="btn" onClick={() => action("rescore", "Re-scoring against the library.")} disabled={busy}><Icon name="refresh" />Re-score</button>
+              <button className="btn" onClick={downloadFile} disabled={downloadingFile}>{downloadingFile ? <Spinner /> : <Icon name="download" />}Original file</button>
+              <button className="btn" onClick={() => action("rescore", "Re-scoring against the library.")} disabled={busy}>{busy ? <Spinner /> : <Icon name="refresh" />}Re-score</button>
+              <button className="btn small" onClick={reanalyse} disabled={busy || processing}>{busy ? <Spinner size={15} /> : null}Re-analyse</button>
               <button className="btn" onClick={exportCsv}><Icon name="download" />CSV</button>
               {rfp.proposal_id && <Link className="btn" to={`/proposals/${rfp.proposal_id}`}><Icon name="users" />Open proposal room</Link>}
               <button className="btn primary" onClick={draft} disabled={busy || reqs.length === 0}><Icon name="zap" />{rfp.proposal_id ? "Regenerate draft" : "Draft proposal"}</button>
@@ -168,15 +218,15 @@ export default function RfpDetail() {
               <pre className="text-preview">{rfp.text_preview}</pre>
             </div>
           ) : reqs.length === 0 ? (
-            <div className="card"><Empty icon="file" title="No requirements found">The document may not contain clear requirement sentences. Try connecting an AI model in the .env file and re-process.</Empty></div>
+            <div className="card"><Empty icon="file" title="No requirements found">Review the extracted text. The RFP may not contain clear obligations.</Empty></div>
           ) : (
             <>
               <div className="summary-strip">
-                <div><b>{reqs.length}</b><span>requirements</span></div>
-                <div><b>{reqs.filter((r) => r.mandatory).length}</b><span>mandatory</span></div>
-                <div><b>{rfp.avg_fit ?? "—"}</b><span>average fit</span></div>
+                <div><b>{actionableReqs.length}</b><span>requirements</span></div>
+                <div><b>{actionableReqs.filter((r) => r.mandatory).length}</b><span>mandatory</span></div>
+                <div><b>{rfp.avg_fit ?? "—"}</b>{rfp.ai_unavailable && <small className="basic-score">basic</small>}<span>average fit</span></div>
                 <div><b>{gaps}</b><span>gaps</span></div>
-                <div><b>{done}/{reqs.length}</b><span>marked compliant</span></div>
+                <div><b>{done}/{actionableReqs.length}</b><span>marked compliant</span></div>
               </div>
               <div className="filters">
                 <div className="search"><Icon name="search" size={16} /><input placeholder="Search requirements" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -204,15 +254,17 @@ export default function RfpDetail() {
                             <td>
                               <button className="req-text" onClick={() => setOpen(open === r.id ? null : r.id)}>{r.text}</button>
                               <div className="tags">
-                                <span className="tag">{r.category}</span>
+                                <span className={`tag ${r.category === "Information" ? "information" : ""}`}>{r.category}</span>
                                 {r.mandatory && <span className="tag must">Mandatory</span>}
                               </div>
                             </td>
-                            <td className="nowrap"><ScoreMeter score={r.fit_score} /></td>
+                            <td className="nowrap"><ScoreMeter score={r.fit_score} information={r.category === "Information"} basic={r.fit_is_basic} /></td>
                             <td>
-                              <select className={`input compact st-${r.compliance_status}`} value={r.compliance_status} onChange={(e) => patchReq(r, { compliance_status: e.target.value })}>
-                                {COMPLIANCE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                              </select>
+                              {r.category === "Information" ? <span className="muted">N/A</span> : (
+                                <select className={`input compact st-${r.compliance_status}`} value={r.compliance_status} disabled={savingReq === r.id} onChange={(e) => patchReq(r, { compliance_status: e.target.value })}>
+                                  {COMPLIANCE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                                </select>
+                              )}
                             </td>
                           </tr>
                           {open === r.id && (
@@ -228,7 +280,7 @@ export default function RfpDetail() {
                                   </ul>
                                 )}
                                 <label className="field small">Your notes
-                                  <textarea className="input" rows={2} defaultValue={r.notes} placeholder="Add a note for your team" onBlur={(e) => e.target.value !== r.notes && patchReq(r, { notes: e.target.value })} />
+                                  <textarea className="input" rows={2} defaultValue={r.notes} disabled={savingReq === r.id} placeholder="Add a note for your team" onBlur={(e) => e.target.value !== r.notes && patchReq(r, { notes: e.target.value })} />
                                 </label>
                               </td>
                             </tr>

@@ -21,6 +21,10 @@ class ProposalConsumer(AsyncJsonWebsocketConsumer):
         if not await self._exists():
             await self.close(code=4404)
             return
+        self.workspace_id = await self._workspace_id()
+        if self.workspace_id is None:
+            await self.close(code=4404)
+            return
         self.group = f"proposal_{self.pid}"
         self.me = {"id": user.id, "name": display_name(user)}
         await self.channel_layer.group_add(self.group, self.channel_name)
@@ -102,12 +106,25 @@ class ProposalConsumer(AsyncJsonWebsocketConsumer):
     # ---- db helpers ----
     @database_sync_to_async
     def _exists(self):
-        return Proposal.objects.filter(id=self.pid).exists()
+        user = self.scope["user"]
+        return Proposal.objects.filter(
+            id=self.pid,
+            workspace__memberships__user_id=user.id,
+        ).exists()
+
+    @database_sync_to_async
+    def _workspace_id(self):
+        return Proposal.objects.filter(
+            id=self.pid,
+            workspace__memberships__user_id=self.scope["user"].id,
+        ).values_list("workspace_id", flat=True).first()
 
     @database_sync_to_async
     def _save(self, section_id, text):
         return (
-            ProposalSection.objects.filter(id=section_id, proposal_id=self.pid).update(
+            ProposalSection.objects.filter(
+                id=section_id, proposal_id=self.pid, workspace_id=self.workspace_id
+            ).update(
                 content=text, updated_at=timezone.now(), last_editor_id=self.me["id"]
             )
             > 0

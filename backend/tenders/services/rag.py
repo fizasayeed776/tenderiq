@@ -109,22 +109,29 @@ def index_document(doc, progress=None):
     doc.chunks.all().delete()
     embeddings = embed_many(chunks)
     Chunk.objects.bulk_create(
-        [Chunk(doc=doc, position=i, content=c, embedding=e) for i, (c, e) in enumerate(zip(chunks, embeddings))]
+        [
+            Chunk(doc=doc, workspace_id=doc.workspace_id, position=i, content=c, embedding=e)
+            for i, (c, e) in enumerate(zip(chunks, embeddings))
+        ]
     )
     return len(chunks)
 
 
-def retrieve(query, k=4, doc_type=None):
-    if not query.strip():
+def retrieve(query, k=4, doc_type=None, workspace_id=None):
+    if not query.strip() or workspace_id is None:
         return []
     if not _api_mode() and not _tokens(query):
         return []
     try:
         query_vec = embed(query)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("Query embedding failed: %s", exc)
+    except Exception:  # noqa: BLE001
+        log.exception("Query embedding failed")
         return []
-    qs = Chunk.objects.filter(doc__status="ready").select_related("doc")
+    qs = Chunk.objects.filter(
+        workspace_id=workspace_id,
+        doc__workspace_id=workspace_id,
+        doc__status="ready",
+    ).select_related("doc")
     if doc_type:
         qs = qs.filter(doc__doc_type=doc_type)
     qs = qs.annotate(distance=CosineDistance("embedding", query_vec)).order_by("distance")[:k]
@@ -151,58 +158,100 @@ def _sources(hits):
 
 
 def score_requirements(rfp, progress=None):
-    reqs = list(rfp.requirements.all())
-    if not reqs:
-        return
-    library_ready = Chunk.objects.filter(doc__status="ready").exists()
-    evidence = {}
-    for r in reqs:
-        hits = retrieve(r.text, k=6) if library_ready else []
-        evidence[r.id] = hits
-        r.matched_sources = _sources(hits)
-        if not library_ready:
+    all_reqs = list(rfp.requirements.all())
+    reqs = [r for r in all_reqs if r.category != "Information"]
+    for r in all_reqs:
+        if r.category == "Information":
             r.fit_score = None
-            r.fit_reason = "Capability library is empty. Upload company documents in the Library, then re-score."
+            r.fit_is_basic = False
+            r.fit_reason = "Informational content is not scored."
+            r.matched_sources = []
+    if not reqs:
+        Requirement.objects.bulk_update(all_reqs, ["fit_score", "fit_is_basic", "fit_reason"])
+        return False
+    library_ready = Chunk.objects.filter(
+        workspace_id=rfp.workspace_id,
+        doc__workspace_id=rfp.workspace_id,
+        doc__status="ready",
+    ).exists()
+    evidence = {}
+    candidates = {}
+    for r in reqs:
+        hits = retrieve(r.text, k=6, workspace_id=rfp.workspace_id) if library_ready else []
+        evidence[r.id] = hits
+        if not library_ready:
+            candidates[r.id] = (None, False, "Capability library is empty. Upload company documents in the Library, then re-score.", [])
         elif not hits:
-            r.fit_score = 0
-            r.fit_reason = "No related passage found in the capability library."
+            candidates[r.id] = (0, not llm.enabled(), "No related passage found in the capability library.", [])
         else:
             top = hits[0]
             sim = top["similarity"]
             if _api_mode():
-                r.fit_score = int(max(0, min(95, round((sim - 0.45) / 0.4 * 100))))
+                score = int(max(0, min(95, round((sim - 0.45) / 0.4 * 100))))
             else:
-                r.fit_score = int(max(0, min(95, round(sim * 200))))
-            r.fit_reason = f"Closest match: “{top['doc_title']}” (similarity {top['similarity']:.2f})."
+                score = int(max(0, min(95, round(sim * 200))))
+            candidates[r.id] = (
+                score,
+                not llm.enabled(),
+                f"Closest match: “{top['doc_title']}” (similarity {top['similarity']:.2f}).",
+                _sources(hits),
+            )
 
+    basic = not llm.enabled()
     if llm.enabled() and library_ready:
         batch_size = 6
-        for start in range(0, len(reqs), batch_size):
-            batch = reqs[start : start + batch_size]
-            if progress:
-                progress(f"AI scoring requirements {start + 1}-{start + len(batch)} of {len(reqs)}")
-            blocks = []
-            for r in batch:
-                ev = "\n".join(
-                    f"  [{i}] ({h['doc_title']}) {h['content'][:700]}" for i, h in enumerate(evidence[r.id], 1)
-                ) or "  (no evidence found)"
-                blocks.append(f"### id={r.id}\nRequirement: {r.text}\nEvidence:\n{ev}")
-            prompt = (
-                "Score how well the company meets each requirement.\n"
-                "Scale: 90-100 fully proven with specific evidence; 60-89 mostly met; 30-59 partly met; 0-29 no real evidence.\n"
-                'Return a JSON array: [{"id": <int>, "score": <0-100>, "reason": "<plain English only, no square brackets, evidence numbers or citations such as [1] or [1(4)]; at most 25 words>"}]\n\n'
-                + "\n\n".join(blocks)
-            )
-            data = llm.ask_json(SCORE_SYSTEM, prompt)
-            if isinstance(data, dict):
-                data = data.get("scores") or data.get("results")
-            by_id = {r.id: r for r in batch}
-            for item in data if isinstance(data, list) else []:
-                try:
-                    target = by_id.get(int(item["id"]))
-                    if target:
-                        target.fit_score = max(0, min(100, int(item["score"])))
-                        target.fit_reason = str(item.get("reason", ""))[:400] or target.fit_reason
-                except (KeyError, TypeError, ValueError):
-                    continue
-    Requirement.objects.bulk_update(reqs, ["fit_score", "fit_reason", "matched_sources"])
+        ai_candidates = {}
+        try:
+            for start in range(0, len(reqs), batch_size):
+                batch = reqs[start : start + batch_size]
+                if progress:
+                    progress(f"AI scoring requirements {start + 1}-{start + len(batch)} of {len(reqs)}")
+                blocks = []
+                for r in batch:
+                    ev = "\n".join(
+                        f"  [{i}] ({h['doc_title']}) {h['content'][:700]}" for i, h in enumerate(evidence[r.id], 1)
+                    ) or "  (no evidence found)"
+                    blocks.append(f"### id={r.id}\nRequirement: {r.text}\nEvidence:\n{ev}")
+                prompt = (
+                    "Score how well the company meets each requirement using ONLY the supplied company evidence. "
+                    "If there is no evidence, score 0. Do not infer capabilities.\n"
+                    "Scale: 90-100 fully proven with specific evidence; 60-89 mostly met; 30-59 partly met; 0-29 no real evidence.\n"
+                    'Return a JSON array: [{"id": <int>, "score": <0-100>, "reason": "<plain English only, no square brackets, evidence numbers or citations such as [1] or [1(4)]; at most 25 words>"}]\n\n'
+                    + "\n\n".join(blocks)
+                )
+                data = llm.ask_json(SCORE_SYSTEM, prompt)
+                if isinstance(data, dict):
+                    data = data.get("scores") or data.get("results")
+                by_id = {r.id: r for r in batch}
+                batch_results = {}
+                for item in data if isinstance(data, list) else []:
+                    try:
+                        target = by_id.get(int(item["id"]))
+                        if target:
+                            batch_results[target.id] = (
+                                max(0, min(100, int(item["score"]))),
+                                False,
+                                str(item.get("reason", ""))[:400] or candidates[target.id][2],
+                                candidates[target.id][3],
+                            )
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                if len(batch_results) != len(batch):
+                    raise ValueError("AI scoring did not return a complete result.")
+                ai_candidates.update(batch_results)
+            candidates.update(ai_candidates)
+        except Exception:  # noqa: BLE001
+            log.exception("AI scoring unavailable; using basic matching")
+            basic = True
+            candidates = {
+                r.id: (score, True, reason, sources)
+                for r in reqs
+                for score, _is_basic, reason, sources in [candidates[r.id]]
+            }
+
+    for r in reqs:
+        r.fit_score, r.fit_is_basic, r.fit_reason, r.matched_sources = candidates[r.id]
+    Requirement.objects.bulk_update(
+        all_reqs, ["fit_score", "fit_is_basic", "fit_reason", "matched_sources"]
+    )
+    return basic and library_ready

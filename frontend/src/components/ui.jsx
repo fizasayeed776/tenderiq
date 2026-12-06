@@ -65,7 +65,8 @@ export function StatusBadge({ status }) {
   return <span className={`badge ${tone}`}>{label}</span>;
 }
 
-export function ScoreMeter({ score }) {
+export function ScoreMeter({ score, information = false, basic = false }) {
+  if (information) return <span className="muted">N/A</span>;
   if (score === null || score === undefined) return <span className="muted">Not scored</span>;
   const tone = score >= 70 ? "green" : score >= 40 ? "amber" : "red";
   const filled = Math.round(score / 10);
@@ -75,6 +76,7 @@ export function ScoreMeter({ score }) {
         {Array.from({ length: 10 }, (_, i) => <i key={i} className={i < filled ? "on" : ""} />)}
       </span>
       <b>{score}</b>
+      {basic && <small className="basic-score">basic</small>}
     </span>
   );
 }

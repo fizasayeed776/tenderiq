@@ -7,6 +7,7 @@ export const useAuth = () => useContext(Ctx);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(!!tokens.access);
+  const [authError, setAuthError] = useState("");
 
   const updateUser = useCallback((updates) => {
     setUser((current) => current ? { ...current, ...updates } : current);
@@ -14,7 +15,10 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!tokens.access) return;
-    api.get("/auth/me/").then(setUser).catch(() => tokens.clear()).finally(() => setLoading(false));
+    api.get("/auth/me/")
+      .then(setUser)
+      .catch((error) => { setAuthError(error.message); tokens.clear(); })
+      .finally(() => setLoading(false));
   }, []);
 
   const login = async (username, password) => {
@@ -22,8 +26,8 @@ export function AuthProvider({ children }) {
     tokens.set(t.access, t.refresh);
     setUser(await api.get("/auth/me/"));
   };
-  const register = async (full_name, username, password) => {
-    const t = await api.post("/auth/register/", { full_name, username, password });
+  const register = async (details) => {
+    const t = await api.post("/auth/register/", details);
     tokens.set(t.access, t.refresh);
     setUser(await api.get("/auth/me/"));
   };
@@ -32,5 +36,5 @@ export function AuthProvider({ children }) {
     setUser(null);
   };
 
-  return <Ctx.Provider value={{ user, loading, login, register, logout, updateUser }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, loading, authError, login, register, logout, updateUser }}>{children}</Ctx.Provider>;
 }

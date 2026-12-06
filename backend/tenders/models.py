@@ -1,3 +1,7 @@
+import os
+import secrets
+import uuid
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -6,15 +10,53 @@ from pgvector.django import VectorField
 User = settings.AUTH_USER_MODEL
 
 
+def generate_invite_code():
+    return secrets.token_urlsafe(32)
+
+
+def rfp_upload_path(instance, filename):
+    extension = os.path.splitext(filename)[1].lower()
+    return f"rfps/{instance.workspace_id}/{uuid.uuid4().hex}{extension}"
+
+
+def library_upload_path(instance, filename):
+    extension = os.path.splitext(filename)[1].lower()
+    return f"library/{instance.workspace_id}/{uuid.uuid4().hex}{extension}"
+
+
+class Workspace(models.Model):
+    name = models.CharField(max_length=255)
+    invite_code = models.CharField(max_length=64, unique=True, default=generate_invite_code)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+
+    def __str__(self):
+        return self.name
+
+
+class WorkspaceMembership(models.Model):
+    workspace = models.ForeignKey(Workspace, on_delete=models.PROTECT, related_name="memberships")
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="workspace_membership")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+def workspace_for(user):
+    return user.workspace_membership.workspace
+
+
 class Rfp(models.Model):
     STATUS = [("queued", "Queued"), ("processing", "Processing"), ("ready", "Ready"), ("failed", "Failed")]
 
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="rfps")
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="rfps")
     title = models.CharField(max_length=255, blank=True)
-    file = models.FileField(upload_to="rfps/")
+    file = models.FileField(upload_to=rfp_upload_path)
     status = models.CharField(max_length=20, choices=STATUS, default="queued")
     progress = models.CharField(max_length=255, blank=True)
     error = models.TextField(blank=True)
+    ai_unavailable = models.BooleanField(default=False)
     extracted_text = models.TextField(blank=True)
     page_count = models.PositiveIntegerField(default=0)
     ocr_pages = models.PositiveIntegerField(default=0)
@@ -41,11 +83,13 @@ class Requirement(models.Model):
     ]
 
     rfp = models.ForeignKey(Rfp, on_delete=models.CASCADE, related_name="requirements")
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="requirements")
     order = models.PositiveIntegerField(default=0)
     text = models.TextField()
     category = models.CharField(max_length=40, default="Other")
     mandatory = models.BooleanField(default=True)
     fit_score = models.PositiveSmallIntegerField(null=True, blank=True)
+    fit_is_basic = models.BooleanField(default=False)
     fit_reason = models.TextField(blank=True)
     matched_sources = models.JSONField(default=list, blank=True)
     compliance_status = models.CharField(max_length=20, choices=COMPLIANCE, default="pending")
@@ -60,12 +104,14 @@ class CapabilityDoc(models.Model):
     STATUS = [("queued", "Queued"), ("processing", "Processing"), ("ready", "Ready"), ("failed", "Failed")]
 
     uploaded_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="library_docs")
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="library_docs")
     title = models.CharField(max_length=255, blank=True)
     doc_type = models.CharField(max_length=20, choices=TYPES, default="capability")
-    file = models.FileField(upload_to="library/")
+    file = models.FileField(upload_to=library_upload_path)
     status = models.CharField(max_length=20, choices=STATUS, default="queued")
     progress = models.CharField(max_length=255, blank=True)
     error = models.TextField(blank=True)
+    looks_like_rfp = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -74,6 +120,7 @@ class CapabilityDoc(models.Model):
 
 class Chunk(models.Model):
     doc = models.ForeignKey(CapabilityDoc, on_delete=models.CASCADE, related_name="chunks")
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="chunks")
     position = models.PositiveIntegerField(default=0)
     content = models.TextField()
     embedding = VectorField(dimensions=384)
@@ -83,16 +130,19 @@ class Proposal(models.Model):
     STATUS = [("drafting", "Drafting"), ("ready", "Ready"), ("failed", "Failed")]
 
     rfp = models.OneToOneField(Rfp, on_delete=models.CASCADE, related_name="proposal")
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="proposals")
     title = models.CharField(max_length=255)
     status = models.CharField(max_length=20, choices=STATUS, default="drafting")
     progress = models.CharField(max_length=255, blank=True)
     error = models.TextField(blank=True)
+    ai_unavailable = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
 
 class ProposalSection(models.Model):
     proposal = models.ForeignKey(Proposal, on_delete=models.CASCADE, related_name="sections")
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="proposal_sections")
     order = models.PositiveIntegerField(default=0)
     title = models.CharField(max_length=255)
     content = models.TextField(blank=True)
@@ -107,6 +157,7 @@ class Notification(models.Model):
     LEVELS = [("info", "Info"), ("warning", "Warning"), ("urgent", "Urgent"), ("critical", "Critical")]
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="notifications")
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="notifications")
     rfp = models.ForeignKey(Rfp, null=True, blank=True, on_delete=models.CASCADE, related_name="notifications")
     message = models.CharField(max_length=500)
     level = models.CharField(max_length=10, choices=LEVELS, default="info")

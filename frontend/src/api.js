@@ -32,14 +32,35 @@ function refreshToken() {
   return refreshing;
 }
 
-async function errorText(res) {
+const genericErrors = {
+  400: "Please check the information and try again.",
+  403: "You don't have permission to do that.",
+  404: "We couldn't find that item. Refresh the page and try again.",
+  413: "The file is larger than 25 MB. Choose a smaller file.",
+  429: "The service is temporarily busy. Please wait a moment and try again.",
+};
+
+function readableValue(value) {
+  if (Array.isArray(value)) return value.map(readableValue).filter(Boolean).join(" ");
+  if (value && typeof value === "object") return Object.values(value).map(readableValue).filter(Boolean).join(" ");
+  return typeof value === "string" ? value : "";
+}
+
+async function errorDetails(res) {
+  if (res.status >= 500) return { message: "Something went wrong on our end. Please try again in a moment." };
   try {
     const j = await res.json();
-    if (typeof j === "string") return j;
-    if (j.detail) return j.detail;
-    return Object.entries(j).map(([k, v]) => `${k}: ${[].concat(v).join(" ")}`).join(" | ");
+    if (typeof j === "string") return { message: j };
+    if (j.detail) return { message: readableValue(j.detail), looksLikeRfp: Boolean(j.looks_like_rfp) };
+    const fields = Object.entries(j)
+      .map(([k, v]) => `${k}: ${readableValue(v)}`)
+      .filter((entry) => !entry.endsWith(": "));
+    return {
+      message: fields.join(" ") || genericErrors[res.status] || "We couldn't complete that request. Please try again.",
+      looksLikeRfp: Boolean(j.looks_like_rfp),
+    };
   } catch {
-    return `Request failed (${res.status})`;
+    return { message: genericErrors[res.status] || "We couldn't complete that request. Please try again." };
   }
 }
 
@@ -56,14 +77,30 @@ async function request(path, { method = "GET", body, form, raw = false } = {}) {
     return fetch("/api" + path, { method, headers, body: payload });
   };
   const isLogin = path.startsWith("/auth/login") || path.startsWith("/auth/register");
-  let res = await send();
-  if (res.status === 401 && !isLogin && (await refreshToken())) res = await send();
+  let res;
+  try {
+    res = await send();
+  } catch {
+    throw new Error("We couldn't connect to TenderIQ. Check your connection and try again.");
+  }
+  if (res.status === 401 && !isLogin && (await refreshToken())) {
+    try {
+      res = await send();
+    } catch {
+      throw new Error("We couldn't connect to TenderIQ. Check your connection and try again.");
+    }
+  }
   if (res.status === 401 && !isLogin) {
     tokens.clear();
     window.location.assign("/login");
     throw new Error("Session expired. Please sign in again.");
   }
-  if (!res.ok) throw new Error(await errorText(res));
+  if (!res.ok) {
+    const details = await errorDetails(res);
+    const error = new Error(details.message);
+    error.looksLikeRfp = details.looksLikeRfp || false;
+    throw error;
+  }
   if (raw) return res;
   return res.status === 204 ? null : res.json();
 }
@@ -76,3 +113,32 @@ export const api = {
   upload: (p, form) => request(p, { method: "POST", form }),
   blob: async (p) => (await request(p, { raw: true })).blob(),
 };
+
+const ALLOWED_EXTENSIONS = new Set(["pdf", "docx", "txt", "png", "jpg", "jpeg"]);
+export function validateUploadFile(file) {
+  if (!file) return "Choose a file first.";
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  if (!extension || !ALLOWED_EXTENSIONS.has(extension)) {
+    return "Choose a PDF, DOCX, TXT, PNG, JPG or JPEG file.";
+  }
+  if (file.size > 25 * 1024 * 1024) return "The file is larger than 25 MB. Choose a smaller file.";
+  return "";
+}
+
+export function friendlyDocumentError(message) {
+  const text = String(message || "").toLowerCase();
+  if (text.includes("password") || text.includes("encrypted")) {
+    return "This PDF is password protected. Remove the password and upload it again.";
+  }
+  if (text.includes("readable text")) {
+    return "No readable text was found. Check that the document is not blank or image-only, then upload it again.";
+  }
+  if (text.includes("damaged") || text.includes("could not be opened") || text.includes("cannot open")) {
+    return "This PDF is damaged or could not be opened. Repair it and upload it again.";
+  }
+  return "The document could not be processed. Check that it is readable and upload it again.";
+}
+
+export function friendlyProposalError() {
+  return "The new draft could not be completed. Your previous proposal content is unchanged.";
+}

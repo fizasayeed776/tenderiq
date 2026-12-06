@@ -59,8 +59,8 @@ def ask(system, prompt):
         try:
             agent = Agent(model=_model(), system_prompt=system, callback_handler=None)
             return str(agent(prompt)).strip()
-        except Exception as exc:  # noqa: BLE001
-            log.warning("LLM call failed (attempt %s/3): %s", attempt, exc)
+        except Exception:  # noqa: BLE001
+            log.exception("LLM call failed (attempt %s/3)", attempt)
     return None
 
 

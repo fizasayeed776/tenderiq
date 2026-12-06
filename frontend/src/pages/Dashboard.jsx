@@ -10,13 +10,19 @@ export default function Dashboard() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const load = () => api.get("/dashboard/").then(setD).catch((e) => setError(e.message));
+    const load = () => api.get("/dashboard/").then((data) => { setD(data); setError(""); }).catch((e) => setError(e.message));
     load();
     const t = setInterval(load, 8000);
     return () => clearInterval(t);
   }, []);
 
-  if (error) return <div className="form-error">{error}</div>;
+  if (error && !d) return (
+    <section className="card pad load-error">
+      <h2>Dashboard unavailable</h2>
+      <p className="form-error">{error}</p>
+      <button className="btn primary" onClick={() => api.get("/dashboard/").then((data) => { setD(data); setError(""); }).catch((e) => setError(e.message))}>Try again</button>
+    </section>
+  );
   if (!d) return <div className="center-block"><Spinner size={26} /></div>;
 
   const stats = [
@@ -28,6 +34,7 @@ export default function Dashboard() {
 
   return (
     <>
+      {error && <div className="form-error">{error}</div>}
       <div className="page-head">
         <div>
           <h1>Good to see you, {user.full_name.split(" ")[0]}</h1>
@@ -45,6 +52,29 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {!(d.get_started.library && d.get_started.rfp && d.get_started.proposal) && (
+        <section className="card pad get-started">
+          <h2>Get started</h2>
+          <p className="muted">Set up your workspace and prepare your first bid.</p>
+          <ol>
+            <li className={d.get_started.library ? "complete" : ""}>
+              <span>{d.get_started.library ? "✓" : "1"}</span>
+              <Link to="/library">Add company documents to the Capability library</Link>
+            </li>
+            <li className={d.get_started.rfp ? "complete" : ""}>
+              <span>{d.get_started.rfp ? "✓" : "2"}</span>
+              <Link to="/rfps">Upload an RFP</Link>
+            </li>
+            <li className={d.get_started.proposal ? "complete" : ""}>
+              <span>{d.get_started.proposal ? "✓" : "3"}</span>
+              <Link to={d.get_started.ready_rfp_id ? `/rfps/${d.get_started.ready_rfp_id}` : "/rfps"}>
+                Review the checklist and draft a proposal
+              </Link>
+            </li>
+          </ol>
+        </section>
+      )}
 
       {d.library_docs === 0 && (
         <div className="notice">
@@ -84,7 +114,7 @@ export default function Dashboard() {
                     <b className="wrap-anywhere">{r.title}</b>
                     <span className="muted small">{r.req_total} requirements</span>
                   </Link>
-                  {r.status === "ready" ? <ScoreMeter score={r.avg_fit} /> : <StatusBadge status={r.status} />}
+                  {r.status === "ready" ? <ScoreMeter score={r.avg_fit} basic={r.ai_unavailable} /> : <StatusBadge status={r.status} />}
                 </li>
               ))}
             </ul>
