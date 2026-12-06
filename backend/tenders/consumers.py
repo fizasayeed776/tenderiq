@@ -2,7 +2,11 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.utils import timezone
 
-from .models import Proposal, ProposalSection
+from .models import Proposal, ProposalSection, WorkspaceMembership
+
+
+def workspace_user_group_name(workspace_id, user_id):
+    return f"workspace_{workspace_id}_user_{user_id}"
 
 
 def display_name(user):
@@ -26,8 +30,10 @@ class ProposalConsumer(AsyncJsonWebsocketConsumer):
             await self.close(code=4404)
             return
         self.group = f"proposal_{self.pid}"
+        self.user_group = workspace_user_group_name(self.workspace_id, user.id)
         self.me = {"id": user.id, "name": display_name(user)}
         await self.channel_layer.group_add(self.group, self.channel_name)
+        await self.channel_layer.group_add(self.user_group, self.channel_name)
         await self.accept()
         await self.channel_layer.group_send(
             self.group, {"type": "user.hello", "user": self.me, "sender": self.channel_name}
@@ -39,9 +45,13 @@ class ProposalConsumer(AsyncJsonWebsocketConsumer):
                 self.group, {"type": "user.bye", "user": self.me, "sender": self.channel_name}
             )
             await self.channel_layer.group_discard(self.group, self.channel_name)
+            await self.channel_layer.group_discard(self.user_group, self.channel_name)
 
     # ---- messages from this browser ----
     async def receive_json(self, content, **kwargs):
+        if not await self._is_member():
+            await self.close(code=4403)
+            return
         kind = content.get("type")
         if kind == "edit":
             try:
@@ -103,6 +113,9 @@ class ProposalConsumer(AsyncJsonWebsocketConsumer):
                 }
             )
 
+    async def workspace_user_removed(self, event):
+        await self.close(code=4403)
+
     # ---- db helpers ----
     @database_sync_to_async
     def _exists(self):
@@ -121,11 +134,26 @@ class ProposalConsumer(AsyncJsonWebsocketConsumer):
 
     @database_sync_to_async
     def _save(self, section_id, text):
-        return (
-            ProposalSection.objects.filter(
-                id=section_id, proposal_id=self.pid, workspace_id=self.workspace_id
-            ).update(
-                content=text, updated_at=timezone.now(), last_editor_id=self.me["id"]
+        from django.db import transaction
+
+        with transaction.atomic():
+            if not WorkspaceMembership.objects.select_for_update().filter(
+                user_id=self.me["id"], workspace_id=self.workspace_id
+            ).exists():
+                return False
+            return (
+                ProposalSection.objects.filter(
+                    id=section_id, proposal_id=self.pid, workspace_id=self.workspace_id
+                ).update(
+                    content=text, updated_at=timezone.now(), last_editor_id=self.me["id"]
+                )
+                > 0
             )
-            > 0
+
+    @database_sync_to_async
+    def _is_member(self):
+        return (
+            WorkspaceMembership.objects.filter(
+                user_id=self.me["id"], workspace_id=self.workspace_id
+            ).exists()
         )

@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, friendlyProposalError, tokens } from "../api";
 import { useAuth } from "../auth";
 import { Icon, Spinner, fmtDate, initials, useToast } from "../components/ui";
+import LongText from "../components/LongText";
 
 export default function ProposalRoom() {
   const { id } = useParams();
@@ -66,9 +67,10 @@ export default function ProposalRoom() {
       setConn("connecting");
       sock.onopen = () => { retry = 0; setConn("live"); };
       sock.onmessage = (e) => handle(JSON.parse(e.data));
-      sock.onclose = () => {
+      sock.onclose = (event) => {
         setConn("offline");
         setOnline({});
+        if ([4401, 4403, 4404].includes(event.code)) { setConn("closed"); return; }
         if (!closed) { retry += 1; timer = setTimeout(connect, Math.min(1000 * retry, 8000)); }
       };
     };
@@ -157,9 +159,9 @@ export default function ProposalRoom() {
       {proposal.error && <div className="form-error">{friendlyProposalError(proposal.error)}</div>}
       <div className="page-head">
         <div>
-          <h1 className="wrap-anywhere">{proposal.title}</h1>
+          <LongText as="h1">{proposal.title}</LongText>
           <div className="meta-row">
-            <span className={`live ${conn}`}><i />{conn === "live" ? "Live" : conn === "connecting" ? "Connecting" : "Offline, retrying"}</span>
+            <span className={`live ${conn}`}><i />{conn === "live" ? "Live" : conn === "connecting" ? "Connecting" : conn === "closed" ? "Access ended" : "Offline, retrying"}</span>
             <span className="muted">Deadline {fmtDate(proposal.deadline)}</span>
             <span className={`save-state ${save}`}>{save === "saving" ? "Saving…" : save === "error" ? "Could not save" : "All changes saved"}</span>
           </div>
@@ -178,7 +180,7 @@ export default function ProposalRoom() {
         <nav className="room-nav card">
           {proposal.sections.map((s) => (
             <button key={s.id} className={s.id === active ? "on" : ""} onClick={() => setActive(s.id)}>
-              <span>{s.title}</span>
+              <LongText compact>{s.title}</LongText>
               {typing[s.id] && <em>{typing[s.id]} is typing</em>}
             </button>
           ))}
@@ -187,8 +189,8 @@ export default function ProposalRoom() {
           {section ? (
             <>
               <div className="editor-head">
-                <h2>{section.title}</h2>
-                {section.last_editor_name && <span className="muted small">Last edited by {section.last_editor_name}</span>}
+                <LongText as="h2">{section.title}</LongText>
+                {section.last_editor_name && <LongText compact className="muted small">Last edited by {section.last_editor_name}</LongText>}
               </div>
               {typing[section.id] && <div className="typing-hint">{typing[section.id]} is editing this section</div>}
               <textarea

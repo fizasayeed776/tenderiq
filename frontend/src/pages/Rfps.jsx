@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, friendlyDocumentError, validateUploadFile } from "../api";
 import { DeadlineChip, Empty, Icon, Modal, ScoreMeter, Spinner, StatusBadge, useToast } from "../components/ui";
+import LongText, { breakableText } from "../components/LongText";
 
 function UploadModal({ onClose }) {
   const nav = useNavigate();
@@ -54,7 +55,7 @@ function UploadModal({ onClose }) {
           onDrop={(e) => { e.preventDefault(); setDrag(false); if (!busy) pick(e.dataTransfer.files[0]); }}
         >
           <Icon name="upload" size={26} />
-          {file ? <b>{file.name}</b> : <b>Drop a file here or click to browse</b>}
+          {file ? <LongText as="b" compact>{file.name}</LongText> : <b>Drop a file here or click to browse</b>}
           <span className="muted small">PDF (including scanned PDFs), DOCX, TXT, PNG, JPG or JPEG · 25 MB maximum</span>
           <input ref={input} type="file" hidden disabled={busy} accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" onChange={(e) => pick(e.target.files[0])} />
         </div>
@@ -97,7 +98,7 @@ export default function Rfps() {
   }, [busy, load]);
 
   const remove = async (r) => {
-    if (!window.confirm(`Delete “${r.title}” and its checklist?`)) return;
+    if (!window.confirm(`Delete “${breakableText(r.title)}” and its checklist?`)) return;
     setDeleting(r.id);
     try {
       await api.del(`/rfps/${r.id}/`);
@@ -135,12 +136,12 @@ export default function Rfps() {
                   {deleting === r.id ? <Spinner size={16} /> : <Icon name="trash" size={16} />}
                 </button>
               </div>
-              <Link to={`/rfps/${r.id}`} className="rfp-title" title={r.title}>{r.title}</Link>
+              <LongText as={Link} to={`/rfps/${r.id}`} compact className="rfp-title">{r.title}</LongText>
               <p className="muted small clamp">
                 {r.status === "ready" ? r.summary || "No summary available." : r.status === "failed" ? friendlyDocumentError(r.error) : r.progress || "Waiting in queue"}
               </p>
               <div className="rfp-foot">
-                <span className="rfp-foot-label muted small">{r.status === "ready" ? `${r.req_total} requirements · ${r.req_mandatory} mandatory` : r.owner_name}</span>
+                <LongText compact className="rfp-foot-label muted small">{r.status === "ready" ? `${r.req_total} requirements · ${r.req_mandatory} mandatory` : r.owner_name}</LongText>
                 {r.status === "ready" && <ScoreMeter score={r.avg_fit} basic={r.ai_unavailable} />}
               </div>
             </article>

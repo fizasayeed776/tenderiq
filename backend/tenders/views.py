@@ -7,6 +7,8 @@ from django.db import transaction
 from django.db.models import Avg, Count, Q
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -19,6 +21,7 @@ from .models import (
     CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp, Workspace,
     WorkspaceMembership, generate_invite_code, workspace_for,
 )
+from .consumers import workspace_user_group_name
 from .serializers import (
     CapabilityDocSerializer, NotificationSerializer, ProposalSerializer, RequirementSerializer,
     RfpDetailSerializer, RfpSerializer, SectionSerializer, display_name,
@@ -101,8 +104,14 @@ class MeView(APIView):
                 "id": workspace.id,
                 "name": workspace.name,
                 "invite_code": workspace.invite_code,
+                "is_owner": workspace.owner_id == user.id,
                 "members": [
-                    {"id": member.id, "username": member.username, "full_name": display_name(member)}
+                    {
+                        "id": member.id,
+                        "username": member.username,
+                        "full_name": display_name(member),
+                        "is_owner": member.id == workspace.owner_id,
+                    }
                     for member in User.objects.filter(workspace_membership__workspace=workspace).order_by("username")
                 ],
             },
@@ -170,6 +179,109 @@ class WorkspaceView(APIView):
         workspace.invite_code = generate_invite_code()
         workspace.save(update_fields=["invite_code"])
         return Response({"invite_code": workspace.invite_code})
+
+
+def move_member_to_new_workspace(membership, workspace, notify_owner=False):
+    user = membership.user
+    name = display_name(user) or user.username
+    new_workspace = Workspace.objects.create(name=f"{name}'s workspace", owner=user)
+    Notification.objects.filter(user=user, workspace=workspace).delete()
+    membership.workspace = new_workspace
+    membership.save(update_fields=["workspace"])
+    workspace.invite_code = generate_invite_code()
+    workspace.save(update_fields=["invite_code"])
+    if notify_owner:
+        Notification.objects.create(
+            user=workspace.owner,
+            workspace=workspace,
+            message=f"{name} left the workspace. Its invite code was changed.",
+            level="info",
+        )
+    transaction.on_commit(
+        lambda: async_to_sync(get_channel_layer().group_send)(
+            workspace_user_group_name(workspace.id, user.id),
+            {"type": "workspace.user_removed"},
+        )
+    )
+    return new_workspace
+
+
+class WorkspaceMemberView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, user_id):
+        workspace_id = workspace_for(request.user).id
+        with transaction.atomic():
+            workspace = Workspace.objects.select_for_update().get(pk=workspace_id)
+            if workspace.owner_id != request.user.id:
+                return Response({"detail": "Only the workspace owner can remove members."}, status=403)
+            if workspace.owner_id == user_id:
+                return Response({"detail": "The workspace owner cannot be removed."}, status=403)
+            membership = (
+                WorkspaceMembership.objects.select_for_update()
+                .select_related("user")
+                .filter(workspace=workspace, user_id=user_id)
+                .first()
+            )
+            if membership is None:
+                return Response({"detail": "That user is not a member of this workspace."}, status=404)
+            moved_workspace = move_member_to_new_workspace(membership, workspace)
+        return Response(
+            {
+                "detail": f"{display_name(membership.user)} was removed. The old invite code no longer works.",
+                "workspace_name": moved_workspace.name,
+            }
+        )
+
+
+class WorkspaceLeaveView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        workspace_id = workspace_for(request.user).id
+        with transaction.atomic():
+            workspace = Workspace.objects.select_for_update().select_related("owner").get(pk=workspace_id)
+            if workspace.owner_id == request.user.id:
+                return Response(
+                    {"detail": "The owner cannot leave. Transfer ownership first, or keep the workspace."},
+                    status=403,
+                )
+            membership = (
+                WorkspaceMembership.objects.select_for_update()
+                .select_related("user")
+                .filter(workspace=workspace, user=request.user)
+                .first()
+            )
+            if membership is None:
+                return Response({"detail": "You are not a member of this workspace."}, status=404)
+            moved_workspace = move_member_to_new_workspace(membership, workspace, notify_owner=True)
+        return Response(
+            {
+                "detail": "You left the workspace. Its invite code was changed.",
+                "workspace_name": moved_workspace.name,
+            }
+        )
+
+
+class WorkspaceTransferView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        target_id = request.data.get("user_id")
+        if not isinstance(target_id, int):
+            return Response({"detail": "Choose a workspace member to make owner."}, status=400)
+        workspace_id = workspace_for(request.user).id
+        with transaction.atomic():
+            workspace = Workspace.objects.select_for_update().get(pk=workspace_id)
+            if workspace.owner_id != request.user.id:
+                return Response({"detail": "Only the workspace owner can transfer ownership."}, status=403)
+            if target_id == workspace.owner_id:
+                return Response({"detail": "Choose another member to transfer ownership to."}, status=400)
+            if not WorkspaceMembership.objects.filter(workspace=workspace, user_id=target_id).exists():
+                return Response({"detail": "That user is not a member of this workspace."}, status=404)
+            workspace.owner_id = target_id
+            workspace.save(update_fields=["owner"])
+        return Response({"detail": "Workspace ownership transferred."})
 
 
 # ---------------------------------------------------------------- dashboard

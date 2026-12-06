@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, friendlyDocumentError, validateUploadFile } from "../api";
 import { Empty, Icon, Spinner, StatusBadge, fmtTime, useToast } from "../components/ui";
+import LongText, { breakableText } from "../components/LongText";
 
 const TYPES = { capability: "Capability / company profile", past_proposal: "Past winning proposal" };
 
@@ -64,7 +65,7 @@ export default function Library() {
     }
   };
   const remove = async (d) => {
-    if (!window.confirm(`Remove “${d.title}” from the library?`)) return;
+    if (!window.confirm(`Remove “${breakableText(d.title)}” from the library?`)) return;
     setDeleting(d.id);
     try {
       await api.del(`/library/${d.id}/`);
@@ -163,7 +164,7 @@ export default function Library() {
                     onChange={(event) => selectFile(event.target.files[0])}
                   />
                   <Icon name="upload" size={26} />
-                  <b className="library-file-name">{file ? file.name : "Drop a file here or click to browse"}</b>
+                  {file ? <LongText as="b" compact className="library-file-name">{file.name}</LongText> : <b>Drop a file here or click to browse</b>}
                   <span className="muted small">{file ? fileSize(file.size) : "PDF, DOCX, TXT, PNG, JPG or JPEG · 25 MB maximum"}</span>
                 </div>
                 {file && (
@@ -229,7 +230,7 @@ export default function Library() {
           {hits && hits.length > 0 && (
             <ul className="sources">
               {hits.map((h, i) => (
-                <li key={i}><b>{h.doc_title}</b> <span className="muted">similarity {h.similarity}</span><br /><span className="muted">{h.content.slice(0, 260)}…</span></li>
+                <li key={i}><LongText as="b" compact>{h.doc_title}</LongText> <span className="muted">similarity {h.similarity}</span><br /><span className="muted">{h.content.slice(0, 260)}…</span></li>
               ))}
             </ul>
           )}
@@ -248,10 +249,10 @@ export default function Library() {
             {docs.map((d) => (
               <li key={d.id} className="library-doc-row">
                 <div className="list-main library-doc-main">
-                  <b className="wrap-anywhere" title={d.title}>{d.title}</b>
-                  <span className="muted small wrap-anywhere">
-                    {TYPES[d.doc_type]} · {d.status === "ready" ? `${d.chunk_count} passages indexed` : d.status === "failed" ? friendlyDocumentError(d.error) : d.progress || "Waiting"} · {fmtTime(d.created_at)}
-                  </span>
+                  <LongText as="b" compact>{d.title}</LongText>
+                  <LongText compact className="muted small">
+                    {`${TYPES[d.doc_type]} · Uploaded by ${d.uploaded_by_name || "Unknown"} · ${d.status === "ready" ? `${d.chunk_count} passages indexed` : d.status === "failed" ? friendlyDocumentError(d.error) : d.progress || "Waiting"} · ${fmtTime(d.created_at)}`}
+                  </LongText>
                 </div>
                 <StatusBadge status={d.status} />
                 <button className="icon-btn" onClick={() => download(d)} disabled={downloading === d.id} aria-label="Download document" title="Download document">

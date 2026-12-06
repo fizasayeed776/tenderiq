@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import tempfile
@@ -6,11 +7,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.db import connections
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.urls import path
 from channels.routing import URLRouter
 from channels.testing import WebsocketCommunicator
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from rest_framework.test import APIRequestFactory
 from rest_framework import status
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -436,3 +438,235 @@ class WorkspaceIsolationTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("invite code", response.data["detail"].lower())
         self.assertFalse(get_user_model().objects.filter(username="bad-invite").exists())
+
+
+@override_settings(ALLOW_REGISTRATION=True)
+class WorkspaceMemberAccessTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        User = get_user_model()
+        self.owner = User.objects.create_user(
+            username="workspace-owner", password="valid-password", first_name="Owner Person"
+        )
+        self.member = User.objects.create_user(
+            username="workspace-member", password="valid-password", first_name="Member Person"
+        )
+        self.foreign_user = User.objects.create_user(
+            username="foreign-member", password="valid-password", first_name="Foreign Person"
+        )
+        self.workspace = workspace_for(self.owner)
+        member_workspace = workspace_for(self.member)
+        membership = self.member.workspace_membership
+        membership.workspace = self.workspace
+        membership.save(update_fields=["workspace"])
+        member_workspace.delete()
+        self.member = User.objects.get(pk=self.member.pk)
+        self.old_invite_code = self.workspace.invite_code
+
+        self.rfp = Rfp.objects.create(
+            owner=self.member,
+            workspace=self.workspace,
+            title="Member RFP",
+            file="rfps/member.pdf",
+            status="ready",
+        )
+        self.doc = CapabilityDoc.objects.create(
+            uploaded_by=self.member,
+            workspace=self.workspace,
+            title="Member library document",
+            file="library/member.pdf",
+            status="ready",
+        )
+        self.proposal = Proposal.objects.create(
+            rfp=self.rfp, workspace=self.workspace, title="Member proposal", status="ready"
+        )
+        self.section = ProposalSection.objects.create(
+            proposal=self.proposal,
+            workspace=self.workspace,
+            order=0,
+            title="Summary",
+            content="Member's past work",
+            last_editor=self.member,
+        )
+        Notification.objects.create(
+            user=self.member, workspace=self.workspace, rfp=self.rfp, message="Member reminder"
+        )
+
+    def client_for(self, user_id):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(get_user_model().objects.get(pk=user_id))
+        return client
+
+    def test_owner_removal_moves_member_and_preserves_old_workspace_history(self):
+        response = self.client_for(self.owner.id).delete(
+            f"/api/auth/workspace/members/{self.member.id}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("old invite code no longer works", response.data["detail"])
+        self.workspace.refresh_from_db()
+        removed = get_user_model().objects.get(pk=self.member.id)
+        new_workspace = workspace_for(removed)
+        self.assertNotEqual(new_workspace, self.workspace)
+        self.assertEqual(new_workspace.owner_id, removed.id)
+        self.assertEqual(new_workspace.name, "Member Person's workspace")
+        self.assertFalse(Rfp.objects.filter(workspace=new_workspace).exists())
+        self.assertFalse(CapabilityDoc.objects.filter(workspace=new_workspace).exists())
+        self.assertFalse(Proposal.objects.filter(workspace=new_workspace).exists())
+        self.assertFalse(Notification.objects.filter(user=removed, workspace=self.workspace).exists())
+        self.assertNotEqual(self.workspace.invite_code, self.old_invite_code)
+
+        member_client = self.client_for(removed.id)
+        profile = member_client.get("/api/auth/me/")
+        self.assertEqual(profile.data["workspace"]["name"], new_workspace.name)
+        self.assertTrue(profile.data["workspace"]["is_owner"])
+        self.assertEqual(profile.data["workspace"]["members"], [{
+            "id": removed.id,
+            "username": removed.username,
+            "full_name": "Member Person",
+            "is_owner": True,
+        }])
+        self.assertEqual(member_client.get("/api/rfps/").data, [])
+        self.assertEqual(member_client.get("/api/library/").data, [])
+
+        old_workspace_endpoints = [
+            ("get", f"/api/rfps/{self.rfp.id}/"),
+            ("get", f"/api/rfps/{self.rfp.id}/file/"),
+            ("get", f"/api/library/{self.doc.id}/"),
+            ("get", f"/api/library/{self.doc.id}/file/"),
+            ("get", f"/api/proposals/{self.proposal.id}/"),
+            ("get", f"/api/proposals/{self.proposal.id}/export/"),
+            ("patch", f"/api/sections/{self.section.id}/"),
+        ]
+        for method, endpoint in old_workspace_endpoints:
+            with self.subTest(endpoint=endpoint):
+                response = getattr(member_client, method)(endpoint, {"content": "not allowed"})
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+        owner_client = self.client_for(self.owner.id)
+        rfp = owner_client.get("/api/rfps/").data[0]
+        document = owner_client.get("/api/library/").data[0]
+        proposal = owner_client.get(f"/api/proposals/{self.proposal.id}/").data
+        self.assertEqual(rfp["owner_name"], "Member Person (former member)")
+        self.assertEqual(document["uploaded_by_name"], "Member Person (former member)")
+        self.assertEqual(proposal["sections"][0]["last_editor_name"], "Member Person (former member)")
+        self.assertTrue(Rfp.objects.filter(pk=self.rfp.id, owner=removed, workspace=self.workspace).exists())
+        self.assertTrue(CapabilityDoc.objects.filter(pk=self.doc.id, uploaded_by=removed).exists())
+
+        rejected = owner_client.post(
+            "/api/auth/register/",
+            {"username": "old-code-joiner", "password": "valid-password", "invite_code": self.old_invite_code},
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, status.HTTP_400_BAD_REQUEST)
+        accepted = owner_client.post(
+            "/api/auth/register/",
+            {"username": "new-code-joiner", "password": "valid-password", "invite_code": self.workspace.invite_code},
+            format="json",
+        )
+        self.assertEqual(accepted.status_code, status.HTTP_201_CREATED)
+        invited = get_user_model().objects.get(username="new-code-joiner")
+        self.assertEqual(workspace_for(invited).id, self.workspace.id)
+
+    def test_non_owner_cannot_remove_and_foreign_member_is_not_found(self):
+        member_client = self.client_for(self.member.id)
+        forbidden = member_client.delete(f"/api/auth/workspace/members/{self.owner.id}/")
+        self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+        foreign = self.client_for(self.owner.id).delete(
+            f"/api/auth/workspace/members/{self.foreign_user.id}/"
+        )
+        self.assertEqual(foreign.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_owner_cannot_be_removed_or_leave(self):
+        owner_client = self.client_for(self.owner.id)
+        remove_owner = owner_client.delete(f"/api/auth/workspace/members/{self.owner.id}/")
+        leave = owner_client.post("/api/auth/workspace/leave/", {}, format="json")
+
+        self.assertEqual(remove_owner.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(leave.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn("Transfer ownership first", leave.data["detail"])
+        self.assertEqual(workspace_for(get_user_model().objects.get(pk=self.owner.id)), self.workspace)
+
+    def test_member_can_leave_and_owner_is_notified(self):
+        old_invite_code = self.workspace.invite_code
+        response = self.client_for(self.member.id).post("/api/auth/workspace/leave/", {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("invite code was changed", response.data["detail"])
+        member = get_user_model().objects.get(pk=self.member.id)
+        new_workspace = workspace_for(member)
+        self.workspace.refresh_from_db()
+        self.assertEqual(new_workspace.name, "Member Person's workspace")
+        self.assertEqual(new_workspace.owner_id, member.id)
+        self.assertFalse(Rfp.objects.filter(workspace=new_workspace).exists())
+        self.assertNotEqual(self.workspace.invite_code, old_invite_code)
+        self.assertFalse(Notification.objects.filter(user=member, workspace=self.workspace).exists())
+        owner_notification = Notification.objects.get(user=self.owner, workspace=self.workspace)
+        self.assertIn("Member Person left", owner_notification.message)
+
+    def test_transfer_changes_owner_and_old_owner_loses_owner_permissions(self):
+        owner_client = self.client_for(self.owner.id)
+        member_client = self.client_for(self.member.id)
+        denied = member_client.post(
+            "/api/auth/workspace/transfer/", {"user_id": self.owner.id}, format="json"
+        )
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        transferred = owner_client.post(
+            "/api/auth/workspace/transfer/", {"user_id": self.member.id}, format="json"
+        )
+        self.assertEqual(transferred.status_code, status.HTTP_200_OK)
+        old_owner_profile = self.client_for(self.owner.id).get("/api/auth/me/").data
+        new_owner_profile = self.client_for(self.member.id).get("/api/auth/me/").data
+        self.assertFalse(old_owner_profile["workspace"]["is_owner"])
+        self.assertTrue(new_owner_profile["workspace"]["is_owner"])
+        self.assertFalse(next(
+            member["is_owner"]
+            for member in old_owner_profile["workspace"]["members"]
+            if member["id"] == self.owner.id
+        ))
+        self.assertEqual(
+            self.client_for(self.owner.id).delete(f"/api/auth/workspace/members/{self.member.id}/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client_for(self.member.id).delete(f"/api/auth/workspace/members/{self.owner.id}/").status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_removal_closes_live_socket_and_blocks_reconnection(self):
+        owner_client = self.client_for(self.owner.id)
+
+        async def exercise_socket():
+            try:
+                app = URLRouter([path("ws/proposals/<int:proposal_id>/", ProposalConsumer.as_asgi())])
+                communicator = WebsocketCommunicator(app, f"/ws/proposals/{self.proposal.id}/")
+                member = await sync_to_async(get_user_model().objects.get, thread_sensitive=True)(
+                    pk=self.member.id
+                )
+                communicator.scope["user"] = member
+                connected, _ = await communicator.connect()
+                self.assertTrue(connected)
+
+                response = await sync_to_async(
+                    owner_client.delete, thread_sensitive=True
+                )(f"/api/auth/workspace/members/{self.member.id}/")
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                closed = await communicator.receive_output(timeout=2)
+                self.assertEqual(closed["type"], "websocket.close")
+                self.assertEqual(closed["code"], 4403)
+
+                rejected = WebsocketCommunicator(app, f"/ws/proposals/{self.proposal.id}/")
+                member = await sync_to_async(get_user_model().objects.get, thread_sensitive=True)(
+                    pk=self.member.id
+                )
+                rejected.scope["user"] = member
+                connected, _ = await rejected.connect()
+                self.assertFalse(connected)
+            finally:
+                await sync_to_async(connections.close_all, thread_sensitive=True)()
+
+        asyncio.run(exercise_socket())

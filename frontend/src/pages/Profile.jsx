@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { DeadlineChip, Empty, Icon, ScoreMeter, Spinner, StatusBadge, initials, useToast } from "../components/ui";
+import LongText, { breakableText, longTextLengthClass } from "../components/LongText";
 
 const EMPTY_STATS = {
   rfps_uploaded: 0,
@@ -31,6 +32,8 @@ export default function Profile() {
   const [workspaceName, setWorkspaceName] = useState("");
   const [savingWorkspace, setSavingWorkspace] = useState(false);
   const [changingInvite, setChangingInvite] = useState(false);
+  const [changingMember, setChangingMember] = useState(null);
+  const [leavingWorkspace, setLeavingWorkspace] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -144,6 +147,51 @@ export default function Profile() {
     }
   };
 
+  const removeMember = async (member) => {
+    const confirmed = window.confirm(
+      `${breakableText(member.full_name)} will lose access to this workspace's RFPs, library and proposals. Their account is kept and moved to a new empty workspace. Their past work stays in this workspace.`
+    );
+    if (!confirmed) return;
+    setChangingMember(member.id);
+    try {
+      const result = await api.del(`/auth/workspace/members/${member.id}/`);
+      await loadProfile();
+      toast(result.detail, "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setChangingMember(null);
+    }
+  };
+
+  const makeOwner = async (member) => {
+    if (!window.confirm(`Make ${breakableText(member.full_name)} the workspace owner? You will become a regular member.`)) return;
+    setChangingMember(member.id);
+    try {
+      await api.post("/auth/workspace/transfer/", { user_id: member.id });
+      await loadProfile();
+      toast(`${member.full_name} is now the workspace owner.`, "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setChangingMember(null);
+    }
+  };
+
+  const leaveWorkspace = async () => {
+    if (!window.confirm(`Leave this workspace? You will lose access to its RFPs, library and proposals. Your account will move to a new empty workspace, and your past work will stay here.`)) return;
+    setLeavingWorkspace(true);
+    try {
+      const result = await api.post("/auth/workspace/leave/", {});
+      await loadProfile();
+      toast(`${result.detail} Your new workspace is ${result.workspace_name}.`, "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setLeavingWorkspace(false);
+    }
+  };
+
   const signOut = () => {
     logout();
     navigate("/login");
@@ -180,7 +228,7 @@ export default function Profile() {
       <section className="card profile-hero">
         <span className="avatar me profile-avatar">{initials(profile.full_name)}</span>
         <div className="profile-identity">
-          <h2>{profile.full_name}</h2>
+          <LongText as="h2">{profile.full_name}</LongText>
           <p className="muted">@{profile.username}</p>
           <p className="muted small">{memberSince(profile.date_joined)}</p>
         </div>
@@ -196,10 +244,10 @@ export default function Profile() {
       </div>
 
       <section className="card pad workspace-card">
-        <div className="card-head"><h3>Workspace</h3></div>
+        <div className="card-head"><LongText as="h3">{profile.workspace.name}</LongText></div>
         <form className="workspace-name-form" onSubmit={saveWorkspace}>
           <label className="field">Workspace name
-            <input className="input" value={workspaceName} maxLength={255} onChange={(event) => setWorkspaceName(event.target.value)} required />
+            <input className={`input long-text-input ${longTextLengthClass(workspaceName)}`} value={workspaceName} title={workspaceName} maxLength={255} onChange={(event) => setWorkspaceName(event.target.value)} required />
           </label>
           <button className="btn primary" disabled={savingWorkspace || !workspaceName.trim()}>
             {savingWorkspace ? <Spinner /> : "Save name"}
@@ -208,9 +256,33 @@ export default function Profile() {
         <h4>Members</h4>
         <ul className="workspace-members">
           {profile.workspace.members.map((member) => (
-            <li key={member.id}>{member.full_name} <span className="muted">@{member.username}</span></li>
+            <li key={member.id}>
+              <span className="workspace-member-identity">
+                <LongText compact>{member.full_name}</LongText> <LongText compact className="muted">@{member.username}</LongText>
+                {member.is_owner && <span className="badge blue">Owner</span>}
+              </span>
+              {profile.workspace.is_owner && !member.is_owner && (
+                <span className="workspace-member-actions">
+                  <button type="button" className="btn" onClick={() => makeOwner(member)} disabled={changingMember !== null}>
+                    {changingMember === member.id ? <Spinner /> : "Make owner"}
+                  </button>
+                  <button type="button" className="btn danger" onClick={() => removeMember(member)} disabled={changingMember !== null}>
+                    {changingMember === member.id ? <Spinner /> : "Remove"}
+                  </button>
+                </span>
+              )}
+            </li>
           ))}
         </ul>
+        {profile.workspace.is_owner ? (
+          <p className="notice workspace-owner-leave-note">
+            As the owner, you cannot leave this workspace. Transfer ownership first, or keep the workspace.
+          </p>
+        ) : (
+          <button type="button" className="btn danger workspace-leave" onClick={leaveWorkspace} disabled={leavingWorkspace}>
+            {leavingWorkspace ? <Spinner /> : "Leave workspace"}
+          </button>
+        )}
         <label className="field">Invite code
           <div className="invite-code-row">
             <input className="input invite-code" value={profile.workspace.invite_code} readOnly />
@@ -233,7 +305,7 @@ export default function Profile() {
           <ul className="list profile-rfp-list">
             {profile.recent_rfps.map((rfp) => (
               <li key={rfp.id}>
-                <Link to={`/rfps/${rfp.id}`} className="profile-rfp-title wrap-anywhere">{rfp.title}</Link>
+                <LongText as={Link} to={`/rfps/${rfp.id}`} compact className="profile-rfp-title">{rfp.title}</LongText>
                 <StatusBadge status={rfp.status} />
                 <DeadlineChip days={rfp.days_left} submitted={rfp.is_submitted} />
                 <ScoreMeter score={rfp.avg_fit} basic={rfp.ai_unavailable} />

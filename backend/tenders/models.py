@@ -27,6 +27,9 @@ def library_upload_path(instance, filename):
 class Workspace(models.Model):
     name = models.CharField(max_length=255)
     invite_code = models.CharField(max_length=64, unique=True, default=generate_invite_code)
+    owner = models.OneToOneField(
+        User, on_delete=models.PROTECT, related_name="owned_workspace"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

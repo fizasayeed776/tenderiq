@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, friendlyDocumentError } from "../api";
 import { DeadlineChip, Empty, Icon, ScoreMeter, Spinner, StatusBadge, fmtDate, useToast } from "../components/ui";
 import { requestNotificationRefresh } from "../notifications";
+import LongText from "../components/LongText";
 
 const COMPLIANCE = [
   ["pending", "Pending"],
@@ -148,24 +149,24 @@ export default function RfpDetail() {
   return (
     <>
       <Link to="/rfps" className="back">← All RFPs</Link>
-      <div className="page-head">
-        <div>
-          <h1 className="wrap-anywhere">{rfp.title}</h1>
+      <div className="page-head rfp-detail-head">
+        <LongText as="h1" className="rfp-detail-title">{rfp.title}</LongText>
+        <div className="rfp-detail-controls">
           <div className="meta-row">
             <StatusBadge status={rfp.status} />
             <DeadlineChip days={rfp.days_left} submitted={rfp.is_submitted} />
-            {rfp.issuer && <span className="muted">{rfp.issuer}</span>}
-            {rfp.page_count > 0 && <span className="muted">{rfp.page_count} pages{rfp.ocr_pages ? ` · ${rfp.ocr_pages} read with OCR` : ""}</span>}
+            {rfp.issuer && <LongText compact className="muted">{rfp.issuer}</LongText>}
+            {rfp.page_count > 0 && <LongText compact className="muted">{rfp.page_count} pages{rfp.ocr_pages ? ` · ${rfp.ocr_pages} read with OCR` : ""}</LongText>}
           </div>
-        </div>
-        <div className="actions">
-          <label className="inline-field">Deadline
-            <input className="input" type="date" value={rfp.deadline || ""} disabled={savingRfp} onChange={(e) => patchRfp({ deadline: e.target.value || null })} />
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={rfp.is_submitted} disabled={savingRfp} onChange={(e) => patchRfp({ is_submitted: e.target.checked })} />
-            Submitted
-          </label>
+          <div className="actions">
+            <label className="inline-field">Deadline
+              <input className="input" type="date" value={rfp.deadline || ""} disabled={savingRfp} onChange={(e) => patchRfp({ deadline: e.target.value || null })} />
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={rfp.is_submitted} disabled={savingRfp} onChange={(e) => patchRfp({ is_submitted: e.target.checked })} />
+              Submitted
+            </label>
+          </div>
         </div>
       </div>
 

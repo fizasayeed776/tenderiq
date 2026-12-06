@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { DeadlineChip, Empty, ScoreMeter, Spinner, StatusBadge, fmtDate } from "../components/ui";
+import LongText from "../components/LongText";
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -37,7 +38,7 @@ export default function Dashboard() {
       {error && <div className="form-error">{error}</div>}
       <div className="page-head">
         <div>
-          <h1>Good to see you, {user.full_name.split(" ")[0]}</h1>
+          <LongText as="h1">{`Good to see you, ${user.full_name.split(" ")[0]}`}</LongText>
           <p className="muted">Here is where your bids stand today.</p>
         </div>
         <Link to="/rfps" className="btn primary">Upload an RFP</Link>
@@ -92,7 +93,7 @@ export default function Dashboard() {
               {d.upcoming.map((r) => (
                 <li key={r.id}>
                   <Link to={`/rfps/${r.id}`} className="list-main">
-                    <b className="wrap-anywhere">{r.title}</b>
+                    <LongText as="b" compact>{r.title}</LongText>
                     <span className="muted small">{fmtDate(r.deadline)}</span>
                   </Link>
                   <DeadlineChip days={r.days_left} submitted={r.is_submitted} />
@@ -111,7 +112,7 @@ export default function Dashboard() {
               {d.recent.map((r) => (
                 <li key={r.id}>
                   <Link to={`/rfps/${r.id}`} className="list-main">
-                    <b className="wrap-anywhere">{r.title}</b>
+                    <LongText as="b" compact>{r.title}</LongText>
                     <span className="muted small">{r.req_total} requirements</span>
                   </Link>
                   {r.status === "ready" ? <ScoreMeter score={r.avg_fit} basic={r.ai_unavailable} /> : <StatusBadge status={r.status} />}

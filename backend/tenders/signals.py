@@ -9,5 +9,5 @@ from .models import Workspace, WorkspaceMembership
 def create_user_workspace(sender, instance, created, **kwargs):
     if created:
         name = instance.get_full_name() or instance.username
-        workspace = Workspace.objects.create(name=f"{name}'s workspace")
+        workspace = Workspace.objects.create(name=f"{name}'s workspace", owner=instance)
         WorkspaceMembership.objects.create(user=instance, workspace=workspace)

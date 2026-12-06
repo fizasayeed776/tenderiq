@@ -3,11 +3,19 @@ import os
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp
+from .models import CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp, WorkspaceMembership
 
 
 def display_name(user):
     return (user.get_full_name() or user.first_name or user.username) if user else ""
+
+
+def display_name_in_workspace(user, workspace):
+    name = display_name(user)
+    if not user or not workspace:
+        return name
+    membership = WorkspaceMembership.objects.filter(user_id=user.id).values_list("workspace_id", flat=True).first()
+    return f"{name} (former member)" if membership != workspace.id else name
 
 
 ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
@@ -46,7 +54,7 @@ class RfpSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer)
         extra_kwargs = {"title": {"required": False, "allow_blank": True}}
 
     def get_owner_name(self, obj):
-        return display_name(obj.owner)
+        return display_name_in_workspace(obj.owner, obj.workspace)
 
     def get_req_total(self, obj):
         return getattr(obj, "req_total", None) if hasattr(obj, "req_total") else obj.requirements.exclude(category="Information").count()
@@ -96,12 +104,16 @@ class CapabilityDocSerializer(ValidatedUploadSerializerMixin, serializers.ModelS
     file = serializers.FileField(write_only=True)
     chunk_count = serializers.SerializerMethodField()
     file_name = serializers.SerializerMethodField()
+    uploaded_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = CapabilityDoc
-        fields = ["id", "title", "doc_type", "file", "file_name", "status", "progress", "error", "looks_like_rfp", "chunk_count", "created_at"]
+        fields = ["id", "title", "doc_type", "file", "file_name", "status", "progress", "error", "looks_like_rfp", "chunk_count", "created_at", "uploaded_by_name"]
         read_only_fields = ["status", "progress", "error", "looks_like_rfp"]
         extra_kwargs = {"title": {"required": False, "allow_blank": True}}
+
+    def get_uploaded_by_name(self, obj):
+        return display_name_in_workspace(obj.uploaded_by, obj.workspace)
 
     def get_chunk_count(self, obj):
         return obj.chunk_count if hasattr(obj, "chunk_count") else obj.chunks.count()
@@ -119,7 +131,7 @@ class SectionSerializer(serializers.ModelSerializer):
         read_only_fields = ["order", "title", "updated_at"]
 
     def get_last_editor_name(self, obj):
-        return display_name(obj.last_editor)
+        return display_name_in_workspace(obj.last_editor, obj.workspace)
 
     def update(self, instance, validated_data):
         instance.content = validated_data.get("content", instance.content)

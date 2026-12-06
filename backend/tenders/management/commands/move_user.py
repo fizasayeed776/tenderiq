@@ -35,7 +35,7 @@ class Command(BaseCommand):
             workspace = matches.first()
         else:
             name = options["new_workspace"] or f"{user.get_full_name() or user.username}'s workspace"
-            workspace = Workspace.objects.create(name=name)
+            workspace = Workspace.objects.create(name=name, owner=user)
 
         membership.workspace = workspace
         membership.save(update_fields=["workspace"])

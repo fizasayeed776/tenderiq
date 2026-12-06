@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useState } from "react";
+import LongText from "./LongText";
 
 const ICONS = {
   home: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10",
@@ -46,7 +47,7 @@ export function ToastProvider({ children }) {
       {children}
       <div className="toasts" role="status">
         {items.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>{t.message}</div>
+          <div key={t.id} className={`toast ${t.kind}`}><LongText compact>{t.message}</LongText></div>
         ))}
       </div>
     </ToastCtx.Provider>
@@ -97,7 +98,7 @@ export function Modal({ title, onClose, children }) {
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
-          <h3>{title}</h3>
+          <LongText as="h3">{title}</LongText>
           <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
         </div>
         {children}
@@ -110,7 +111,7 @@ export function Empty({ icon = "file", title, children }) {
   return (
     <div className="empty">
       <div className="empty-icon"><Icon name={icon} size={26} /></div>
-      <h3>{title}</h3>
+      <LongText as="h3">{title}</LongText>
       <p>{children}</p>
     </div>
   );

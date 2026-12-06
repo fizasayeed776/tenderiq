@@ -3,6 +3,7 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { subscribeToNotificationRefresh } from "../notifications";
+import LongText from "./LongText";
 import { Icon, fmtTime, initials, useToast } from "./ui";
 
 function Bell() {
@@ -95,8 +96,8 @@ function Bell() {
           {data.items.map((n) => (
             <button key={n.id} className={`bell-item ${n.level}`} onClick={() => { setOpen(false); n.rfp && nav(`/rfps/${n.rfp}`); }}>
               <span className="dot" />
-              <span>
-                <span className="bell-msg">{n.message}</span>
+              <span className="bell-content">
+                <LongText compact className="bell-msg">{n.message}</LongText>
                 <span className="bell-time">{fmtTime(n.created_at)}</span>
               </span>
             </button>
@@ -117,7 +118,7 @@ export default function Layout() {
           <span className="brand-mark">T</span>
           <span>TenderIQ</span>
         </div>
-        <div className="side-workspace" title={user.workspace?.name}>{user.workspace?.name || "Workspace"}</div>
+        <LongText as="div" compact className="side-workspace">{user.workspace?.name || "Workspace"}</LongText>
         <nav>
           <NavLink to="/" end><Icon name="home" />Dashboard</NavLink>
           <NavLink to="/rfps"><Icon name="file" />RFPs</NavLink>
@@ -126,7 +127,7 @@ export default function Layout() {
         <div className="side-foot">
           <NavLink to="/profile" className="side-profile">
             <span className="avatar">{initials(user.full_name)}</span>
-            <span className="side-user">{user.full_name}</span>
+            <LongText compact className="side-user">{user.full_name}</LongText>
           </NavLink>
           <button className="icon-btn light" onClick={() => { logout(); nav("/login"); }} aria-label="Sign out" title="Sign out">
             <Icon name="logout" />
