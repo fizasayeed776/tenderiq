@@ -49,8 +49,10 @@ export default function Profile() {
       setFullName(result.full_name);
       setWorkspaceName(result.workspace?.name || "");
       updateUser(result);
+      return true;
     } catch (error) {
       setLoadError(error.message);
+      return false;
     } finally {
       setLoading(false);
     }
@@ -155,10 +157,13 @@ export default function Profile() {
     setChangingMember(member.id);
     try {
       const result = await api.del(`/auth/workspace/members/${member.id}/`);
-      await loadProfile();
+      if (!await loadProfile()) {
+        toast("Member removed, but the workspace list could not be refreshed. Reload the page.", "error");
+        return;
+      }
       toast(result.detail, "success");
     } catch (error) {
-      toast(error.message, "error");
+      toast(`Could not remove ${member.full_name}. ${error.message || "Please try again."}`, "error");
     } finally {
       setChangingMember(null);
     }
@@ -183,10 +188,13 @@ export default function Profile() {
     setLeavingWorkspace(true);
     try {
       const result = await api.post("/auth/workspace/leave/", {});
-      await loadProfile();
+      if (!await loadProfile()) {
+        toast("You left the workspace, but your profile could not be refreshed. Reload the page.", "error");
+        return;
+      }
       toast(`${result.detail} Your new workspace is ${result.workspace_name}.`, "success");
     } catch (error) {
-      toast(error.message, "error");
+      toast(`Could not leave this workspace. ${error.message || "Please try again."}`, "error");
     } finally {
       setLeavingWorkspace(false);
     }
@@ -258,7 +266,7 @@ export default function Profile() {
           {profile.workspace.members.map((member) => (
             <li key={member.id}>
               <span className="workspace-member-identity">
-                <LongText compact>{member.full_name}</LongText> <LongText compact className="muted">@{member.username}</LongText>
+                <LongText compact>{member.full_name}</LongText> <LongText compact className="muted">{`@${member.username}`}</LongText>
                 {member.is_owner && <span className="badge blue">Owner</span>}
               </span>
               {profile.workspace.is_owner && !member.is_owner && (

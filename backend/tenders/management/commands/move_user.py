@@ -2,7 +2,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from tenders.models import Workspace, WorkspaceMembership
+from tenders.models import Workspace, WorkspaceMembership, get_or_create_empty_owned_workspace
 
 
 class Command(BaseCommand):
@@ -33,9 +33,10 @@ class Command(BaseCommand):
                     f"Expected exactly one workspace named {options['existing_workspace']!r}; found {matches.count()}."
                 )
             workspace = matches.first()
+        elif options["new_workspace"]:
+            workspace = Workspace.objects.create(name=options["new_workspace"], owner=user)
         else:
-            name = options["new_workspace"] or f"{user.get_full_name() or user.username}'s workspace"
-            workspace = Workspace.objects.create(name=name, owner=user)
+            workspace = get_or_create_empty_owned_workspace(user)
 
         membership.workspace = workspace
         membership.save(update_fields=["workspace"])

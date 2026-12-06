@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import re
 import tempfile
@@ -7,6 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connections
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.urls import path
@@ -22,7 +25,10 @@ from .services.documents import looks_like_rfp_text
 from .services.drafting import remove_citation_markers
 from .services.rag import SCORE_SYSTEM, index_document, score_requirements
 from .consumers import ProposalConsumer
-from .models import CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp, Workspace, workspace_for
+from .models import (
+    CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp,
+    Workspace, WorkspaceMembership, workspace_for,
+)
 from .serializers import RfpSerializer
 from .tasks import process_rfp
 from .views import RegisterView, RfpViewSet
@@ -500,6 +506,136 @@ class WorkspaceMemberAccessTests(TransactionTestCase):
         client.force_authenticate(get_user_model().objects.get(pk=user_id))
         return client
 
+    def remove_member(self):
+        response = self.client_for(self.owner.id).delete(
+            f"/api/auth/workspace/members/{self.member.id}/"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return get_user_model().objects.get(pk=self.member.id)
+
+    def test_removal_reuses_existing_empty_workspace_owned_by_member(self):
+        owned_workspace = Workspace.objects.create(
+            name="Member's existing workspace", owner=self.member
+        )
+
+        response = self.client_for(self.owner.id).delete(
+            f"/api/auth/workspace/members/{self.member.id}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        member = get_user_model().objects.get(pk=self.member.id)
+        self.assertEqual(workspace_for(member), owned_workspace)
+        self.assertEqual(owned_workspace.owner_id, member.id)
+        self.assertTrue(
+            WorkspaceMembership.objects.filter(user=member, workspace=owned_workspace).exists()
+        )
+        member_ids = {
+            entry["id"]
+            for entry in self.client_for(self.owner.id).get("/api/auth/me/").data["workspace"]["members"]
+        }
+        self.assertNotIn(member.id, member_ids)
+
+    def test_leave_reuses_existing_empty_workspace_owned_by_member(self):
+        owned_workspace = Workspace.objects.create(
+            name="Member's existing workspace", owner=self.member
+        )
+
+        response = self.client_for(self.member.id).post("/api/auth/workspace/leave/", {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        member = get_user_model().objects.get(pk=self.member.id)
+        self.assertEqual(workspace_for(member), owned_workspace)
+        self.assertTrue(
+            WorkspaceMembership.objects.filter(user=member, workspace=owned_workspace).exists()
+        )
+
+    def test_move_user_without_target_reuses_existing_empty_owned_workspace(self):
+        owned_workspace = Workspace.objects.create(
+            name="Member's existing workspace", owner=self.member
+        )
+        output = io.StringIO()
+
+        call_command("move_user", self.member.username, stdout=output)
+
+        member = get_user_model().objects.get(pk=self.member.id)
+        self.assertEqual(workspace_for(member), owned_workspace)
+        self.assertTrue(
+            WorkspaceMembership.objects.filter(user=member, workspace=owned_workspace).exists()
+        )
+        self.assertIn(owned_workspace.name, output.getvalue())
+
+    def test_move_user_named_targets_still_work(self):
+        output = io.StringIO()
+        call_command(
+            "move_user",
+            self.foreign_user.username,
+            "--new-workspace",
+            "Named command workspace",
+            stdout=output,
+        )
+        named_workspace = workspace_for(get_user_model().objects.get(pk=self.foreign_user.id))
+        self.assertEqual(named_workspace.name, "Named command workspace")
+
+        output = io.StringIO()
+        call_command(
+            "move_user",
+            self.foreign_user.username,
+            "--workspace",
+            self.workspace.name,
+            stdout=output,
+        )
+        self.assertEqual(
+            workspace_for(get_user_model().objects.get(pk=self.foreign_user.id)), self.workspace
+        )
+
+    def test_removed_member_profile_shows_only_empty_current_workspace(self):
+        member = self.remove_member()
+
+        response = self.client_for(member.id).get("/api/auth/me/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["stats"],
+            {
+                "rfps_uploaded": 0,
+                "library_docs_uploaded": 0,
+                "proposal_sections_edited": 0,
+                "unread_reminders": 0,
+            },
+        )
+        self.assertEqual(response.data["recent_rfps"], [])
+
+    def test_profile_recent_rfps_never_includes_another_workspace(self):
+        foreign_workspace = workspace_for(self.foreign_user)
+        foreign_rfp = Rfp.objects.create(
+            owner=self.foreign_user,
+            workspace=foreign_workspace,
+            title="Confidential foreign workspace RFP",
+            file="rfps/foreign.pdf",
+            status="ready",
+        )
+
+        response = self.client_for(self.member.id).get("/api/auth/me/")
+        recent_rfps = response.data["recent_rfps"]
+
+        self.assertNotIn(foreign_rfp.id, [rfp["id"] for rfp in recent_rfps])
+        self.assertNotIn("Confidential foreign workspace RFP", str(response.data))
+
+    def test_profile_unread_reminders_are_scoped_to_current_workspace(self):
+        member = self.remove_member()
+        workspace = workspace_for(member)
+        Notification.objects.create(user=member, workspace=workspace, message="Current unread")
+        Notification.objects.create(
+            user=member, workspace=workspace, message="Current read", read=True
+        )
+        Notification.objects.create(
+            user=member, workspace=self.workspace, message="Old workspace unread"
+        )
+
+        response = self.client_for(member.id).get("/api/auth/me/")
+
+        self.assertEqual(response.data["stats"]["unread_reminders"], 1)
+
     def test_owner_removal_moves_member_and_preserves_old_workspace_history(self):
         response = self.client_for(self.owner.id).delete(
             f"/api/auth/workspace/members/{self.member.id}/"
@@ -670,3 +806,285 @@ class WorkspaceMemberAccessTests(TransactionTestCase):
                 await sync_to_async(connections.close_all, thread_sensitive=True)()
 
         asyncio.run(exercise_socket())
+
+
+class CleanupTestUsersCommandTests(TestCase):
+    def create_user(self, username, is_superuser=False):
+        User = get_user_model()
+        if is_superuser:
+            return User.objects.create_superuser(
+                username=username, email=f"{username}@example.com", password="valid-password"
+            )
+        return User.objects.create_user(username=username, password="valid-password")
+
+    def add_workspace_data(self, user):
+        workspace = workspace_for(user)
+        rfp = Rfp.objects.create(
+            owner=user,
+            workspace=workspace,
+            title="Cleanup test RFP",
+            file="rfps/cleanup.pdf",
+            status="ready",
+        )
+        doc = CapabilityDoc.objects.create(
+            uploaded_by=user,
+            workspace=workspace,
+            title="Cleanup test library document",
+            file="library/cleanup.pdf",
+            status="ready",
+        )
+        proposal = Proposal.objects.create(
+            rfp=rfp, workspace=workspace, title="Cleanup test proposal", status="ready"
+        )
+        notification = Notification.objects.create(
+            user=user, workspace=workspace, rfp=rfp, message="Cleanup test notification"
+        )
+        return workspace, rfp, doc, proposal, notification
+
+    def add_uploads_in_another_workspace(self, user):
+        owner = self.create_user("cleanup-shared-owner")
+        other_member = self.create_user("cleanup-shared-member")
+        shared_workspace = workspace_for(owner)
+        for member in (other_member, user):
+            membership = member.workspace_membership
+            former_workspace = membership.workspace
+            membership.workspace = shared_workspace
+            membership.save(update_fields=["workspace"])
+            former_workspace.delete()
+
+        personal_workspace = Workspace.objects.create(
+            name=f"{user.username}'s empty workspace", owner=user
+        )
+        membership = user.workspace_membership
+        membership.workspace = personal_workspace
+        membership.save(update_fields=["workspace"])
+
+        rfp = Rfp.objects.create(
+            owner=user,
+            workspace=shared_workspace,
+            title="Kept shared RFP",
+            file="rfps/kept-shared.pdf",
+            status="ready",
+        )
+        doc = CapabilityDoc.objects.create(
+            uploaded_by=user,
+            workspace=shared_workspace,
+            title="Kept shared library document",
+            file="library/kept-shared.pdf",
+            status="ready",
+        )
+        proposal = Proposal.objects.create(
+            rfp=rfp, workspace=shared_workspace, title="Kept shared proposal", status="ready"
+        )
+        section = ProposalSection.objects.create(
+            proposal=proposal,
+            workspace=shared_workspace,
+            order=0,
+            title="Summary",
+            content="Shared proposal content",
+            last_editor=user,
+        )
+        return owner, shared_workspace, personal_workspace, rfp, doc, proposal, section
+
+    def test_dry_run_reports_records_and_preserves_everything(self):
+        user = self.create_user("cleanup-dry-run")
+        workspace, rfp, doc, proposal, notification = self.add_workspace_data(user)
+        output = io.StringIO()
+
+        call_command(
+            "cleanup_test_users",
+            usernames=user.username,
+            force=True,
+            stdout=output,
+        )
+
+        report = output.getvalue()
+        self.assertIn("DRY RUN", report)
+        self.assertIn(f"Workspace: {workspace.name} (ID {workspace.id})", report)
+        self.assertIn("Only member: yes", report)
+        self.assertIn(
+            "Would remove: 1 RFP(s), 1 library document(s), 1 proposal(s), 1 notification(s)",
+            report,
+        )
+        self.assertTrue(get_user_model().objects.filter(pk=user.pk).exists())
+        self.assertTrue(Workspace.objects.filter(pk=workspace.pk).exists())
+        self.assertTrue(Rfp.objects.filter(pk=rfp.pk).exists())
+        self.assertTrue(CapabilityDoc.objects.filter(pk=doc.pk).exists())
+        self.assertTrue(Proposal.objects.filter(pk=proposal.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=notification.pk).exists())
+
+    def test_dry_run_reports_uploads_in_other_workspaces_as_kept(self):
+        user = self.create_user("cleanup-kept-dry-run")
+        _owner, _shared, personal, _rfp, _doc, _proposal, _section = (
+            self.add_uploads_in_another_workspace(user)
+        )
+        output = io.StringIO()
+
+        call_command("cleanup_test_users", usernames=user.username, stdout=output)
+
+        report = output.getvalue()
+        self.assertIn(f"Workspace: {personal.name} (ID {personal.id})", report)
+        self.assertIn(
+            "Would remove: 0 RFP(s), 0 library document(s), 0 proposal(s), 0 notification(s)",
+            report,
+        )
+        self.assertIn(
+            "Kept in other workspaces: 1 RFP(s) and 1 library document(s) "
+            "uploaded by this user (uploader becomes former member)",
+            report,
+        )
+        self.assertTrue(get_user_model().objects.filter(pk=user.pk).exists())
+
+    def test_cleanup_keeps_other_workspace_uploads_and_apis_handle_missing_user(self):
+        user = self.create_user("cleanup-kept-user")
+        owner, shared_workspace, personal, rfp, doc, proposal, section = (
+            self.add_uploads_in_another_workspace(user)
+        )
+        output = io.StringIO()
+
+        call_command(
+            "cleanup_test_users",
+            usernames=user.username,
+            confirm=True,
+            stdout=output,
+        )
+
+        self.assertFalse(get_user_model().objects.filter(pk=user.pk).exists())
+        self.assertFalse(Workspace.objects.filter(pk=personal.pk).exists())
+        self.assertTrue(Workspace.objects.filter(pk=shared_workspace.pk).exists())
+        rfp.refresh_from_db()
+        doc.refresh_from_db()
+        section.refresh_from_db()
+        self.assertIsNone(rfp.owner_id)
+        self.assertIsNone(doc.uploaded_by_id)
+        self.assertIsNone(section.last_editor_id)
+        self.assertIn("Kept in other workspaces: 1 RFP(s) and 1 library document(s)", output.getvalue())
+
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(owner)
+        dashboard = client.get("/api/dashboard/")
+        rfps = client.get("/api/rfps/")
+        rfp_detail = client.get(f"/api/rfps/{rfp.id}/")
+        library = client.get("/api/library/")
+        proposal_detail = client.get(f"/api/proposals/{proposal.id}/")
+        proposal_export = client.get(f"/api/proposals/{proposal.id}/export/")
+        profile = client.get("/api/auth/me/")
+
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(rfps.status_code, 200)
+        self.assertEqual(rfp_detail.status_code, 200)
+        self.assertEqual(rfp_detail.data["owner_name"], "(former member)")
+        self.assertEqual(rfps.data[0]["owner_name"], "(former member)")
+        self.assertEqual(library.status_code, 200)
+        self.assertEqual(library.data[0]["uploaded_by_name"], "(former member)")
+        self.assertEqual(proposal_detail.status_code, 200)
+        self.assertEqual(proposal_detail.data["sections"][0]["last_editor_name"], "(former member)")
+        self.assertEqual(proposal_export.status_code, 200)
+        self.assertEqual(profile.status_code, 200)
+    def test_confirmed_removal_deletes_empty_user_and_owned_workspace(self):
+        user = self.create_user("cleanup-empty")
+        workspace = workspace_for(user)
+        output = io.StringIO()
+
+        call_command(
+            "cleanup_test_users",
+            usernames=user.username,
+            confirm=True,
+            stdout=output,
+        )
+
+        self.assertIn(f"Removed {user.username}", output.getvalue())
+        self.assertFalse(get_user_model().objects.filter(pk=user.pk).exists())
+        self.assertFalse(Workspace.objects.filter(pk=workspace.pk).exists())
+
+    def test_confirmed_force_removal_deletes_workspace_data(self):
+        user = self.create_user("cleanup-force")
+        workspace, rfp, doc, proposal, notification = self.add_workspace_data(user)
+        output = io.StringIO()
+
+        call_command(
+            "cleanup_test_users",
+            usernames=user.username,
+            confirm=True,
+            force=True,
+            stdout=output,
+        )
+
+        self.assertIn(
+            "RFPs: 1, library documents: 1, proposals: 1, notifications: 1",
+            output.getvalue(),
+        )
+        self.assertFalse(get_user_model().objects.filter(pk=user.pk).exists())
+        self.assertFalse(Workspace.objects.filter(pk=workspace.pk).exists())
+        self.assertFalse(Rfp.objects.filter(pk=rfp.pk).exists())
+        self.assertFalse(CapabilityDoc.objects.filter(pk=doc.pk).exists())
+        self.assertFalse(Proposal.objects.filter(pk=proposal.pk).exists())
+        self.assertFalse(Notification.objects.filter(pk=notification.pk).exists())
+
+    def test_confirm_refuses_populated_workspace_without_force(self):
+        user = self.create_user("cleanup-populated")
+        workspace, rfp, _doc, _proposal, _notification = self.add_workspace_data(user)
+        output = io.StringIO()
+
+        with self.assertRaisesMessage(CommandError, "failed the safety checks"):
+            call_command(
+                "cleanup_test_users",
+                usernames=user.username,
+                confirm=True,
+                stdout=output,
+            )
+
+        self.assertIn("--force", output.getvalue())
+        self.assertTrue(get_user_model().objects.filter(pk=user.pk).exists())
+        self.assertTrue(Workspace.objects.filter(pk=workspace.pk).exists())
+        self.assertTrue(Rfp.objects.filter(pk=rfp.pk).exists())
+
+    def test_confirm_refuses_superuser(self):
+        user = self.create_user("cleanup-admin", is_superuser=True)
+
+        with self.assertRaisesMessage(CommandError, "failed the safety checks"):
+            call_command("cleanup_test_users", usernames=user.username, confirm=True)
+
+        self.assertTrue(get_user_model().objects.filter(pk=user.pk).exists())
+
+    def test_confirm_refuses_workspace_with_other_members_and_keeps_batch_intact(self):
+        eligible = self.create_user("cleanup-eligible")
+        shared_owner = self.create_user("cleanup-shared-owner")
+        other_member = self.create_user("cleanup-other-member")
+        shared_workspace = workspace_for(shared_owner)
+        other_membership = other_member.workspace_membership
+        former_workspace = other_membership.workspace
+        other_membership.workspace = shared_workspace
+        other_membership.save(update_fields=["workspace"])
+        former_workspace.delete()
+        output = io.StringIO()
+
+        with self.assertRaisesMessage(CommandError, "failed the safety checks"):
+            call_command(
+                "cleanup_test_users",
+                usernames=f"{eligible.username},{shared_owner.username}",
+                confirm=True,
+                stdout=output,
+            )
+
+        self.assertIn("other member(s)", output.getvalue())
+        self.assertTrue(get_user_model().objects.filter(pk=eligible.pk).exists())
+        self.assertTrue(get_user_model().objects.filter(pk=shared_owner.pk).exists())
+
+    def test_confirm_refuses_owner_of_another_workspace_with_members(self):
+        owner = self.create_user("cleanup-multi-owner")
+        member = self.create_user("cleanup-owned-workspace-member")
+        owned_workspace = Workspace.objects.create(name="Populated owned workspace", owner=owner)
+        member_membership = member.workspace_membership
+        former_workspace = member_membership.workspace
+        member_membership.workspace = owned_workspace
+        member_membership.save(update_fields=["workspace"])
+        former_workspace.delete()
+
+        with self.assertRaisesMessage(CommandError, "failed the safety checks"):
+            call_command("cleanup_test_users", usernames=owner.username, confirm=True)
+
+        self.assertTrue(get_user_model().objects.filter(pk=owner.pk).exists())
+        self.assertTrue(Workspace.objects.filter(pk=owned_workspace.pk).exists())

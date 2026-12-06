@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, friendlyDocumentError, validateUploadFile } from "../api";
 import { DeadlineChip, Empty, Icon, Modal, ScoreMeter, Spinner, StatusBadge, useToast } from "../components/ui";
 import LongText, { breakableText } from "../components/LongText";
@@ -75,6 +75,8 @@ function UploadModal({ onClose }) {
 }
 
 export default function Rfps() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [rfps, setRfps] = useState(null);
   const [open, setOpen] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -90,6 +92,11 @@ export default function Rfps() {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!location.state?.openUpload) return;
+    setOpen(true);
+    navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: null });
+  }, [location, navigate]);
   const busy = rfps?.some((r) => r.status === "queued" || r.status === "processing");
   useEffect(() => {
     if (!busy) return;

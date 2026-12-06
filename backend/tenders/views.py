@@ -19,7 +19,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
     CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp, Workspace,
-    WorkspaceMembership, generate_invite_code, workspace_for,
+    WorkspaceMembership, generate_invite_code, get_or_create_empty_owned_workspace, workspace_for,
 )
 from .consumers import workspace_user_group_name
 from .serializers import (
@@ -116,8 +116,10 @@ class MeView(APIView):
                 ],
             },
             "stats": {
-                "rfps_uploaded": Rfp.objects.filter(workspace=workspace).count(),
-                "library_docs_uploaded": CapabilityDoc.objects.filter(workspace=workspace).count(),
+                "rfps_uploaded": Rfp.objects.filter(workspace=workspace, owner=user).count(),
+                "library_docs_uploaded": CapabilityDoc.objects.filter(
+                    workspace=workspace, uploaded_by=user
+                ).count(),
                 "proposal_sections_edited": ProposalSection.objects.filter(workspace=workspace, last_editor=user).count(),
                 "unread_reminders": Notification.objects.filter(workspace=workspace, user=user, read=False).count(),
             },
@@ -184,7 +186,7 @@ class WorkspaceView(APIView):
 def move_member_to_new_workspace(membership, workspace, notify_owner=False):
     user = membership.user
     name = display_name(user) or user.username
-    new_workspace = Workspace.objects.create(name=f"{name}'s workspace", owner=user)
+    new_workspace = get_or_create_empty_owned_workspace(user)
     Notification.objects.filter(user=user, workspace=workspace).delete()
     membership.workspace = new_workspace
     membership.save(update_fields=["workspace"])

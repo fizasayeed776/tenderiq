@@ -9,6 +9,13 @@ export default function Dashboard() {
   const { user } = useAuth();
   const [d, setD] = useState(null);
   const [error, setError] = useState("");
+  const [getStartedHidden, setGetStartedHidden] = useState(() => {
+    try {
+      return window.localStorage.getItem(`tenderiq:get-started-hidden:${user.id}`) === "true";
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     const load = () => api.get("/dashboard/").then((data) => { setD(data); setError(""); }).catch((e) => setError(e.message));
@@ -32,6 +39,44 @@ export default function Dashboard() {
     { label: "Average fit", value: d.requirements.avg_fit ?? "—", hint: `${d.requirements.total} requirements` },
     { label: "Gaps to close", value: d.requirements.gaps, hint: "Fit score below 40" },
   ];
+  const steps = [
+    {
+      key: "library",
+      title: "Capability library",
+      help: "Add company docs for fit scores.",
+      done: d.get_started.library,
+      to: "/library",
+      action: "Open library",
+    },
+    {
+      key: "rfp",
+      title: "Upload an RFP",
+      help: "Create your first bid checklist.",
+      done: d.get_started.rfp,
+      to: "/rfps",
+      action: "Upload RFP",
+      openUpload: true,
+    },
+    {
+      key: "proposal",
+      title: "Draft a proposal",
+      help: "Start from your newest RFP.",
+      done: d.get_started.proposal,
+      to: d.recent[0] ? `/rfps/${d.recent[0].id}` : "/rfps",
+      action: d.recent[0] ? "Open newest RFP" : "View RFPs",
+    },
+  ];
+  const completedSteps = steps.filter((step) => step.done).length;
+  const allStepsDone = completedSteps === steps.length;
+
+  const hideGetStarted = () => {
+    setGetStartedHidden(true);
+    try {
+      window.localStorage.setItem(`tenderiq:get-started-hidden:${user.id}`, "true");
+    } catch {
+      // The card can still be hidden for this session when storage is unavailable.
+    }
+  };
 
   return (
     <>
@@ -54,26 +99,56 @@ export default function Dashboard() {
         ))}
       </div>
 
-      {!(d.get_started.library && d.get_started.rfp && d.get_started.proposal) && (
+      {!getStartedHidden && (
         <section className="card pad get-started">
-          <h2>Get started</h2>
-          <p className="muted">Set up your workspace and prepare your first bid.</p>
-          <ol>
-            <li className={d.get_started.library ? "complete" : ""}>
-              <span>{d.get_started.library ? "✓" : "1"}</span>
-              <Link to="/library">Add company documents to the Capability library</Link>
-            </li>
-            <li className={d.get_started.rfp ? "complete" : ""}>
-              <span>{d.get_started.rfp ? "✓" : "2"}</span>
-              <Link to="/rfps">Upload an RFP</Link>
-            </li>
-            <li className={d.get_started.proposal ? "complete" : ""}>
-              <span>{d.get_started.proposal ? "✓" : "3"}</span>
-              <Link to={d.get_started.ready_rfp_id ? `/rfps/${d.get_started.ready_rfp_id}` : "/rfps"}>
-                Review the checklist and draft a proposal
-              </Link>
-            </li>
+          <div className="get-started-head">
+            <div>
+              <h2>Get started</h2>
+              <p className="muted">Set up your workspace and prepare your first bid.</p>
+            </div>
+          </div>
+          <div className="get-started-progress">
+            <span>{completedSteps} of {steps.length} steps done</span>
+            <div
+              className="get-started-progress-track"
+              role="progressbar"
+              aria-label="Get started progress"
+              aria-valuemin={0}
+              aria-valuemax={steps.length}
+              aria-valuenow={completedSteps}
+            >
+              <span style={{ width: `${(completedSteps / steps.length) * 100}%` }} />
+            </div>
+          </div>
+          <ol className="get-started-steps">
+            {steps.map((step, index) => (
+              <li className={`get-started-step ${step.done ? "is-done" : ""}`} key={step.key}>
+                <span className="get-started-icon" aria-hidden="true">{step.done ? "✓" : index + 1}</span>
+                <div className="get-started-copy">
+                  <strong>{step.title}</strong>
+                  <span>{step.help}</span>
+                </div>
+                <span className={`get-started-status ${step.done ? "is-done" : ""}`}>
+                  {step.done ? "Done" : "To do"}
+                </span>
+                {!step.done && (
+                  <Link
+                    className="btn get-started-action"
+                    to={step.to}
+                    state={step.openUpload ? { openUpload: true } : undefined}
+                  >
+                    {step.action}
+                  </Link>
+                )}
+              </li>
+            ))}
           </ol>
+          {allStepsDone && (
+            <div className="get-started-complete">
+              <p>You're all set. Your workspace is ready for the next bid.</p>
+              <button className="btn" type="button" onClick={hideGetStarted}>Hide this card</button>
+            </div>
+          )}
         </section>
       )}
 

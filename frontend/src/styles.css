@@ -104,12 +104,23 @@ textarea.input{resize:vertical}
 .invite-code-row{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
 .invite-code{flex:1;min-width:180px;margin:0!important;font-family:monospace}
 .get-started{margin:0 0 18px}
-.get-started h2{margin-bottom:4px}
-.get-started ol{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:10px}
-.get-started li{display:flex;align-items:center;gap:10px}
-.get-started li>span{display:grid;place-items:center;width:25px;height:25px;border:1px solid var(--line);border-radius:50%;font-weight:800;color:var(--teal)}
-.get-started li.complete>span{background:var(--green-l);border-color:var(--green-l);color:var(--green)}
-.get-started li.complete a{color:var(--muted);text-decoration:line-through}
+.get-started-head h2{margin-bottom:4px}
+.get-started-progress{display:flex;align-items:center;gap:12px;margin-top:14px;color:var(--muted);font-size:12.5px;font-weight:700}
+.get-started-progress-track{height:6px;flex:1;min-width:80px;max-width:180px;overflow:hidden;border-radius:99px;background:var(--gray-l)}
+.get-started-progress-track span{display:block;height:100%;border-radius:inherit;background:var(--green);transition:width .2s ease}
+.get-started-steps{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.get-started-step{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:start;gap:8px 10px;min-width:0;padding:11px 12px;border:1px solid var(--line);border-radius:10px}
+.get-started-icon{display:grid;place-items:center;width:26px;height:26px;border:1px solid var(--line);border-radius:50%;font-weight:800;color:var(--teal)}
+.get-started-icon[aria-hidden="true"]{grid-row:1 / span 2}
+.get-started-step.is-done .get-started-icon{background:var(--green-l);border-color:var(--green-l);color:var(--green)}
+.get-started-copy{display:grid;gap:1px;min-width:0}
+.get-started-copy strong{font-size:13.5px;line-height:1.4}
+.get-started-copy>span{overflow:hidden;color:var(--muted);font-size:12px;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}
+.get-started-status{align-self:start;padding:2px 8px;border-radius:999px;background:var(--gray-l);color:#51626f;font-size:11.5px;font-weight:700;white-space:nowrap}
+.get-started-status.is-done{background:var(--green-l);color:var(--green)}
+.get-started-action{grid-column:2 / -1;justify-self:start;padding:5px 11px;font-size:12px}
+.get-started-complete{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;padding:12px 14px;border-radius:10px;background:var(--green-l);color:var(--green);font-weight:700}
+.get-started-complete .btn{flex:none;color:var(--text);font-size:12px}
 .spinner{display:inline-block;border:2.5px solid rgba(120,140,155,.35);border-top-color:var(--teal);border-radius:50%;animation:spin .8s linear infinite}
 .btn.primary .spinner{border-color:rgba(255,255,255,.4);border-top-color:#fff}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -334,5 +345,12 @@ textarea.input{resize:vertical}
   .library-doc-main{grid-column:1/-1}
   .library-doc-row>.badge{grid-column:1}
   .library-doc-row>.icon-btn{grid-column:2;grid-row:2}
+}
+@media (max-width:420px){
+  .get-started.card.pad{padding:16px}
+  .get-started-step{grid-template-columns:26px minmax(0,1fr) auto;gap:7px}
+  .get-started-icon{width:24px;height:24px}
+  .get-started-status{padding:2px 7px}
+  .get-started-complete{align-items:flex-start}
 }
 @media (prefers-reduced-motion:reduce){.spinner,.badge.pulse{animation:none}}

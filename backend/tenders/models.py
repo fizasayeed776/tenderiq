@@ -3,7 +3,8 @@ import secrets
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.contrib.auth import get_user_model
+from django.db import models, transaction
 from django.utils import timezone
 from pgvector.django import VectorField
 
@@ -27,8 +28,8 @@ def library_upload_path(instance, filename):
 class Workspace(models.Model):
     name = models.CharField(max_length=255)
     invite_code = models.CharField(max_length=64, unique=True, default=generate_invite_code)
-    owner = models.OneToOneField(
-        User, on_delete=models.PROTECT, related_name="owned_workspace"
+    owner = models.ForeignKey(
+        User, on_delete=models.PROTECT, related_name="owned_workspaces"
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -49,10 +50,27 @@ def workspace_for(user):
     return user.workspace_membership.workspace
 
 
+def get_or_create_empty_owned_workspace(user):
+    with transaction.atomic():
+        get_user_model().objects.select_for_update().get(pk=user.pk)
+        workspace = (
+            Workspace.objects.filter(owner_id=user.pk, memberships__isnull=True)
+            .order_by("created_at", "id")
+            .first()
+        )
+        if workspace is not None:
+            return workspace
+
+        name = user.get_full_name() or user.first_name or user.username
+        return Workspace.objects.create(name=f"{name}'s workspace", owner_id=user.pk)
+
+
 class Rfp(models.Model):
     STATUS = [("queued", "Queued"), ("processing", "Processing"), ("ready", "Ready"), ("failed", "Failed")]
 
-    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="rfps")
+    owner = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name="rfps"
+    )
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="rfps")
     title = models.CharField(max_length=255, blank=True)
     file = models.FileField(upload_to=rfp_upload_path)

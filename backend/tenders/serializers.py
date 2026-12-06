@@ -11,8 +11,10 @@ def display_name(user):
 
 
 def display_name_in_workspace(user, workspace):
+    if not user:
+        return "(former member)"
     name = display_name(user)
-    if not user or not workspace:
+    if not workspace:
         return name
     membership = WorkspaceMembership.objects.filter(user_id=user.id).values_list("workspace_id", flat=True).first()
     return f"{name} (former member)" if membership != workspace.id else name
