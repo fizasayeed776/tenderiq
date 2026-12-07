@@ -37,9 +37,9 @@ export const useToast = () => useContext(ToastCtx);
 
 export function ToastProvider({ children }) {
   const [items, setItems] = useState([]);
-  const push = useCallback((message, kind = "info") => {
+  const push = useCallback((message, kind = "info", action = null) => {
     const id = Math.random();
-    setItems((x) => [...x, { id, message, kind }]);
+    setItems((x) => [...x, { id, message, kind, action }]);
     setTimeout(() => setItems((x) => x.filter((i) => i.id !== id)), 4500);
   }, []);
   return (
@@ -47,7 +47,21 @@ export function ToastProvider({ children }) {
       {children}
       <div className="toasts" role="status">
         {items.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}><LongText compact>{t.message}</LongText></div>
+          <div key={t.id} className={`toast ${t.kind}`}>
+            <LongText compact>{t.message}</LongText>
+            {t.action && (
+              <button
+                className="toast-action"
+                type="button"
+                onClick={() => {
+                  t.action.onClick();
+                  setItems((current) => current.filter((item) => item.id !== t.id));
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
+          </div>
         ))}
       </div>
     </ToastCtx.Provider>

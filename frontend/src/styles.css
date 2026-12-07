@@ -272,8 +272,11 @@ textarea.input{resize:vertical}
 .file-remove{position:absolute;right:8px;top:8px;background:#fff;border:1px solid var(--line)}
 .file-remove:hover{background:var(--red-l);color:var(--red);border-color:#f0c4c0}
 .toasts{position:fixed;left:20px;right:20px;bottom:20px;display:grid;gap:8px;z-index:80}
-.toast{min-width:0;background:var(--ink);color:#fff;padding:11px 16px;border-radius:10px;font-weight:600;box-shadow:0 8px 24px rgba(16,33,46,.25);max-width:360px;overflow-wrap:anywhere}
+.toast{display:flex;align-items:center;justify-content:space-between;gap:14px;min-width:0;background:var(--ink);color:#fff;padding:11px 16px;border-radius:10px;font-weight:600;box-shadow:0 8px 24px rgba(16,33,46,.25);max-width:360px;overflow-wrap:anywhere}
+.toast-action{flex:none;padding:0;border:0;background:none;color:#fff;font:inherit;text-decoration:underline;cursor:pointer}
 .toast.error{background:var(--red)}.toast.success{background:var(--teal)}
+.setup-guide-restore{display:block;margin:-6px 0 18px;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:12.5px;text-decoration:underline;cursor:pointer}
+.setup-guide-restore:hover{color:var(--teal)}
 
 /* profile */
 .profile-hero{display:flex;align-items:center;gap:20px;padding:24px;margin-bottom:18px}

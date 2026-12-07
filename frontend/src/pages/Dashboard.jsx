@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
-import { DeadlineChip, Empty, ScoreMeter, Spinner, StatusBadge, fmtDate } from "../components/ui";
+import { DeadlineChip, Empty, ScoreMeter, Spinner, StatusBadge, fmtDate, useToast } from "../components/ui";
 import LongText from "../components/LongText";
 
 export default function Dashboard() {
   const { user } = useAuth();
+  const toast = useToast();
   const [d, setD] = useState(null);
   const [error, setError] = useState("");
   const [getStartedHidden, setGetStartedHidden] = useState(() => {
@@ -69,6 +70,15 @@ export default function Dashboard() {
   const completedSteps = steps.filter((step) => step.done).length;
   const allStepsDone = completedSteps === steps.length;
 
+  const showGetStarted = () => {
+    setGetStartedHidden(false);
+    try {
+      window.localStorage.removeItem(`tenderiq:get-started-hidden:${user.id}`);
+    } catch {
+      // The card can still be shown for this session when storage is unavailable.
+    }
+  };
+
   const hideGetStarted = () => {
     setGetStartedHidden(true);
     try {
@@ -76,6 +86,10 @@ export default function Dashboard() {
     } catch {
       // The card can still be hidden for this session when storage is unavailable.
     }
+    toast("Setup guide hidden. You can show it again from the Dashboard.", "info", {
+      label: "Undo",
+      onClick: showGetStarted,
+    });
   };
 
   return (
@@ -98,6 +112,12 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {getStartedHidden && (
+        <button className="setup-guide-restore" type="button" onClick={showGetStarted}>
+          Show setup guide
+        </button>
+      )}
 
       {!getStartedHidden && (
         <section className="card pad get-started">
