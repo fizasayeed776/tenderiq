@@ -8,11 +8,12 @@ import LongText from "../components/LongText";
 export default function Dashboard() {
   const { user } = useAuth();
   const toast = useToast();
+  const getStartedStorageKey = `tenderiq:get-started-hidden:v2:${user.id}`;
   const [d, setD] = useState(null);
   const [error, setError] = useState("");
   const [getStartedHidden, setGetStartedHidden] = useState(() => {
     try {
-      return window.localStorage.getItem(`tenderiq:get-started-hidden:${user.id}`) === "true";
+      return window.localStorage.getItem(getStartedStorageKey) === "true";
     } catch {
       return false;
     }
@@ -73,7 +74,7 @@ export default function Dashboard() {
   const showGetStarted = () => {
     setGetStartedHidden(false);
     try {
-      window.localStorage.removeItem(`tenderiq:get-started-hidden:${user.id}`);
+      window.localStorage.removeItem(getStartedStorageKey);
     } catch {
       // The card can still be shown for this session when storage is unavailable.
     }
@@ -82,7 +83,7 @@ export default function Dashboard() {
   const hideGetStarted = () => {
     setGetStartedHidden(true);
     try {
-      window.localStorage.setItem(`tenderiq:get-started-hidden:${user.id}`, "true");
+      window.localStorage.setItem(getStartedStorageKey, "true");
     } catch {
       // The card can still be hidden for this session when storage is unavailable.
     }
