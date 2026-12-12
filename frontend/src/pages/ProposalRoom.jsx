@@ -57,7 +57,7 @@ export default function ProposalRoom() {
         typingTimers.current[m.section_id] = setTimeout(
           () => setTyping((t) => { const n = { ...t }; delete n[m.section_id]; return n; }), 2500);
       } else if (m.type === "section") {
-        setProposal((p) => ({ ...p, sections: p.sections.map((s) => (s.id === m.section_id ? { ...s, content: m.content, last_editor_name: m.user.name } : s)) }));
+        setProposal((p) => ({ ...p, sections: p.sections.map((s) => (s.id === m.section_id ? { ...s, content: m.content, last_editor_name: m.user.name, is_ai_draft: false } : s)) }));
       }
     };
     const connect = () => {
@@ -90,7 +90,7 @@ export default function ProposalRoom() {
   }, [toast]);
 
   const edit = (section, content) => {
-    setProposal((p) => ({ ...p, sections: p.sections.map((s) => (s.id === section.id ? { ...s, content } : s)) }));
+    setProposal((p) => ({ ...p, sections: p.sections.map((s) => (s.id === section.id ? { ...s, content, is_ai_draft: false, last_editor_name: user.full_name } : s)) }));
     setSave("saving");
     clearTimeout(debounce.current[section.id]);
     debounce.current[section.id] = setTimeout(() => flush(section.id, content), 500);
@@ -149,6 +149,16 @@ export default function ProposalRoom() {
   }
 
   const section = proposal.sections.find((s) => s.id === active);
+  const openItems = new Map();
+  for (const entry of proposal.sections) {
+    for (const match of entry.content.matchAll(/\[To be confirmed:\s*([^\]\r\n]+)\]/gi)) {
+      const item = match[1].trim().replace(/\s+/g, " ");
+      if (!item) continue;
+      const key = item.toLowerCase();
+      if (!openItems.has(key)) openItems.set(key, { item, sections: new Set() });
+      openItems.get(key).sections.add(entry.title);
+    }
+  }
   const others = Object.values(online).filter((u) => u.id !== user.id);
 
   return (
@@ -177,6 +187,14 @@ export default function ProposalRoom() {
         </div>
       </div>
 
+      {openItems.size > 0 && (
+        <section className="card pad">
+          <h2>Open items</h2>
+          <ul>{[...openItems].map(([key, { item, sections }]) => (
+            <li key={key}>{item} <span className="muted">({[...sections].join(", ")})</span></li>
+          ))}</ul>
+        </section>
+      )}
       <div className="room">
         <nav className="room-nav card">
           {proposal.sections.map((s) => (
@@ -191,7 +209,7 @@ export default function ProposalRoom() {
             <>
               <div className="editor-head">
                 <LongText as="h2">{section.title}</LongText>
-                {section.last_editor_name && <LongText compact className="muted small">Last edited by {section.last_editor_name}</LongText>}
+                <LongText compact className="muted small">{section.is_ai_draft ? "AI draft" : section.last_editor_name === "(former member)" ? "Last edited by a former member" : "Last edited by " + section.last_editor_name}</LongText>
               </div>
               {typing[section.id] && <div className="typing-hint">{typing[section.id]} is editing this section</div>}
               <textarea

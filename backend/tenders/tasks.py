@@ -36,6 +36,7 @@ def process_rfp(rfp_id):
         progress("Understanding the RFP")
         meta = analysis.analyze_rfp(text)
         fields = {"summary": meta["summary"], "issuer": meta["issuer"]}
+        fields["detected_deadline"] = meta["deadline"]
         if not rfp.deadline and meta["deadline"]:
             fields.update(deadline=meta["deadline"], reminder_stage=0)
         _set(rfp, **fields)
@@ -121,6 +122,7 @@ def draft_proposal(rfp_id):
                     order=i,
                     title=title,
                     content=content,
+                    is_ai_draft=True,
                 )
             )
         proposal.sections.all().delete()

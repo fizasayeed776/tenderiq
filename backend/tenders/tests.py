@@ -136,6 +136,18 @@ class RequirementExtractionTests(SimpleTestCase):
         self.assertNotIn("[To be confirmed:", verified)
         retrieve.assert_called_once()
 
+    @patch("tenders.services.drafting.retrieve")
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_draft_searches_for_staffing_claim_and_preserves_layout(self, _enabled, retrieve):
+        claim = "We will provide a dedicated project manager."
+        retrieve.return_value = [{
+            "content": "Every project has a dedicated project\nmanager and a named technical lead."
+        }]
+        draft = f"Introduction.\n\n- {claim}\n- Closing statement."
+        verified, replaced = verify_claims(draft, [], workspace_id=1)
+        retrieve.assert_called_once_with(f"- {claim}", k=4, workspace_id=1)
+        self.assertEqual((verified, replaced), (draft, 0))
+
     @patch("tenders.services.drafting.llm.enabled", return_value=False)
     def test_marketing_filler_is_removed_without_changing_marker_format(self, _enabled):
         verified, replaced = verify_claims(

@@ -127,7 +127,8 @@ def index_document(doc, progress=None):
     if not chunks:
         raise ValueError("No readable text found in this document.")
     if progress:
-        progress(f"Indexing {len(chunks)} passages")
+        label = "passage" if len(chunks) == 1 else "passages"
+        progress(f"Indexing {len(chunks)} {label}")
     doc.chunks.all().delete()
     embeddings = embed_many(chunks)
     Chunk.objects.bulk_create(

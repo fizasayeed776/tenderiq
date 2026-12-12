@@ -1,3 +1,6 @@
+localStorage.removeItem("access_token");
+localStorage.removeItem("refresh_token");
+
 export const tokens = {
   get access() { return localStorage.getItem("access"); },
   get refresh() { return localStorage.getItem("refresh"); },
@@ -53,8 +56,12 @@ async function errorDetails(res) {
     if (typeof j === "string") return { message: j };
     if (j.detail) return { message: readableValue(j.detail), looksLikeRfp: Boolean(j.looks_like_rfp) };
     const fields = Object.entries(j)
-      .map(([k, v]) => `${k}: ${readableValue(v)}`)
-      .filter((entry) => !entry.endsWith(": "));
+      .map(([key, value]) => {
+        const message = readableValue(value);
+        if (key === "file" && message === "The submitted file is empty.") return "This file is empty. Choose a file with content.";
+        return message;
+      })
+      .filter(Boolean);
     return {
       message: fields.join(" ") || genericErrors[res.status] || "We couldn't complete that request. Please try again.",
       looksLikeRfp: Boolean(j.looks_like_rfp),
@@ -117,7 +124,9 @@ export const api = {
 const ALLOWED_EXTENSIONS = new Set(["pdf", "docx", "txt", "png", "jpg", "jpeg"]);
 export function validateUploadFile(file) {
   if (!file) return "Choose a file first.";
+  if (file.size === 0) return "This file is empty. Choose a file with content.";
   const extension = file.name.split(".").pop()?.toLowerCase();
+  if (extension === "csv") return "CSV files are not supported. Use PDF, DOCX, TXT, PNG or JPG.";
   if (!extension || !ALLOWED_EXTENSIONS.has(extension)) {
     return "Choose a PDF, DOCX, TXT, PNG, JPG or JPEG file.";
   }

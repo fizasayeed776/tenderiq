@@ -34,7 +34,7 @@ SYSTEM = (
 
 CITATION_OR_NOTE_RE = re.compile(r"\[To be confirmed:[^\]]*\]|\[[^\]\r\n]*\]", re.I)
 CONFIRMATION_START_RE = re.compile(r"\[To be confirmed:", re.I)
-CLAIM_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+|(?<=;)\s+")
+CLAIM_SPLIT_RE = re.compile(r"((?<=[.!?;])[ \t]+|\r?\n(?:[ \t]*\r?\n)*)")
 RISKY_CLAIM_RE = re.compile(
     r"\b(?:will|shall|guarantee(?:d|s)?|dedicated|named|certified|certification|based\s+in|"
     r"supports?|offers?|provides?|delivers?|operates?|includes?|maintains?|implements?|"
@@ -50,7 +50,7 @@ PUFFERY_RE = re.compile(
     re.I,
 )
 MARKETING_FILLER_RE = re.compile(
-    r"\b(?:robust|proven|fully\s+prepared|exceptionally|world[- ]class|trusted\s+partner|seamlessly)\b",
+    r"\b(?:robust|proven|fully\s+prepared|exceptionally|world[- ]class|trusted\s+partner|seamless(?:ly)?|advanced|critical\s+transformation)\b",
     re.I,
 )
 COURTESY_CLAIM_RE = re.compile(
@@ -68,15 +68,18 @@ NO_EVIDENCE_NOTICE = (
 )
 
 
-def _claims(text):
-    return [part.strip() for part in CLAIM_SPLIT_RE.split(text) if part.strip()]
-
-
 def _fallback_claim_supported(claim, evidence):
     if not evidence:
         return False
-    claim_lower = claim.lower()
-    evidence_lower = " ".join(evidence).lower()
+    return any(_passage_supports_claim(claim, passage) for passage in evidence)
+
+
+def _passage_supports_claim(claim, passage):
+    claim_lower = " ".join(claim.lower().split())
+    evidence_lower = " ".join(passage.lower().split())
+    for role in ("project manager", "account manager", "technical lead"):
+        if role in claim_lower and role not in evidence_lower:
+            return False
     tokens = set(re.findall(r"[a-z0-9]+", claim_lower)) - FACT_STOPWORDS
     evidence_tokens = set(re.findall(r"[a-z0-9]+", evidence_lower))
     numbers = re.findall(r"\b\d+(?:[.,]\d+)?%?\b", claim_lower)
@@ -273,21 +276,10 @@ def _remove_marketing_filler(text):
 def verify_claims(text, evidence, requirements=(), workspace_id=None):
     """Replace unsupported factual/commitment claims and return the replacement count."""
     text = _unwrap_legacy_verify_markers(text)
-    claims = _claims(text)
+    parts = CLAIM_SPLIT_RE.split(text.strip())
+    claims = parts[::2]
     section_evidence = [item["content"] for item in evidence]
     company_evidence = list(section_evidence)
-    if workspace_id is not None:
-        seen_evidence = set(company_evidence)
-        whole_library_hits = retrieve(
-            " ".join(claim for claim in claims if claim and not re.search(r"\[To be confirmed:", claim, re.I)),
-            k=100,
-            workspace_id=workspace_id,
-        )
-        for hit in whole_library_hits:
-            content = hit["content"]
-            if content not in seen_evidence:
-                company_evidence.append(content)
-                seen_evidence.add(content)
     requirement_texts = [item.text if hasattr(item, "text") else str(item) for item in requirements]
     candidates = [
         (index, claim)
@@ -295,6 +287,12 @@ def verify_claims(text, evidence, requirements=(), workspace_id=None):
         if not re.search(r"\[To be confirmed:", claim, re.I)
         and not _is_attributed_requirement(claim, requirement_texts)
     ]
+    if workspace_id is not None:
+        for _, claim in candidates:
+            if RISKY_CLAIM_RE.search(claim) and not _fallback_claim_supported(claim, company_evidence):
+                for hit in retrieve(claim, k=4, workspace_id=workspace_id):
+                    if hit["content"] not in company_evidence:
+                        company_evidence.append(hit["content"])
     verdicts = {}
     if llm.enabled() and candidates:
         prompt = (
@@ -327,21 +325,24 @@ def verify_claims(text, evidence, requirements=(), workspace_id=None):
             log.exception("AI claim verification failed; using rule-based verification")
 
     replaced = 0
-    verified = []
     for index, claim in enumerate(claims):
+        position = index * 2
+        claim = claim.strip()
         if re.search(r"\[To be confirmed:", claim, re.I) or _is_attributed_requirement(claim, requirement_texts):
-            verified.append(claim)
             continue
         if COURTESY_CLAIM_RE.search(claim):
+            parts[position] = ""
             continue
         cleaned_claim = _remove_marketing_filler(claim)
         if not cleaned_claim:
+            parts[position] = ""
             continue
         if cleaned_claim != claim:
             replaced += 1
-            verified.append(cleaned_claim)
+            parts[position] = cleaned_claim
             continue
         if PUFFERY_RE.search(claim):
+            parts[position] = ""
             replaced += 1
             continue
         risky = bool(RISKY_CLAIM_RE.search(claim))
@@ -355,12 +356,10 @@ def verify_claims(text, evidence, requirements=(), workspace_id=None):
         if unsupported:
             clean_claim = re.sub(r"^[-*]\s*", "", claim).strip()
             note = _confirmation_note(clean_claim)
+            parts[position] = note
             if note:
-                verified.append(note)
                 replaced += 1
-        else:
-            verified.append(claim)
-    return _normalize_confirmation_notes("\n".join(verified)), replaced
+    return _normalize_confirmation_notes("".join(parts).strip()), replaced
 
 
 def remove_citation_markers(text):
@@ -493,3 +492,15 @@ def write_section(title, instruction, rfp, reqs):
     if _only_confirmation_notes(verified):
         return _no_evidence_section(title), replaced
     return verified, replaced
+
+
+def proposal_open_items(sections):
+    items = {}
+    for section in sections:
+        for match in re.finditer(r"\[To be confirmed:\s*([^\]\r\n]+)\]", section.content, re.I):
+            item = " ".join(match[1].split())
+            if item:
+                _, titles = items.setdefault(item.casefold(), (item, []))
+                if section.title not in titles:
+                    titles.append(section.title)
+    return items

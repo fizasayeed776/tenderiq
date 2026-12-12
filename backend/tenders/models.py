@@ -84,6 +84,7 @@ class Rfp(models.Model):
     summary = models.TextField(blank=True)
     issuer = models.CharField(max_length=255, blank=True)
     deadline = models.DateField(null=True, blank=True)
+    detected_deadline = models.DateField(null=True, blank=True)
     reminder_stage = models.PositiveSmallIntegerField(default=0)
     is_submitted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -170,6 +171,7 @@ class ProposalSection(models.Model):
     order = models.PositiveIntegerField(default=0)
     title = models.CharField(max_length=255)
     content = models.TextField(blank=True)
+    is_ai_draft = models.BooleanField(default=False)
     last_editor = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     updated_at = models.DateTimeField(default=timezone.now)
 

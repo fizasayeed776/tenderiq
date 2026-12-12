@@ -40,6 +40,7 @@ export default function RfpDetail() {
   const [nonce, setNonce] = useState(0);
   const [busy, setBusy] = useState(false);
   const [savingRfp, setSavingRfp] = useState(false);
+  const [keptDeadline, setKeptDeadline] = useState(null);
   const [savingReq, setSavingReq] = useState(null);
   const [downloadingFile, setDownloadingFile] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -64,7 +65,15 @@ export default function RfpDetail() {
     };
     tick();
     return () => { stop = true; clearTimeout(timer); };
-  }, [load, nonce, toast]);
+  }, [load, nonce]);
+
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") setNonce((value) => value + 1);
+    };
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => document.removeEventListener("visibilitychange", refreshOnReturn);
+  }, []);
 
   const categories = useMemo(() => [...new Set(reqs.map((r) => r.category))], [reqs]);
   const shown = useMemo(
@@ -86,6 +95,9 @@ export default function RfpDetail() {
       <button className="btn primary" onClick={() => setNonce((n) => n + 1)}><Icon name="refresh" />Try again</button>
     </section>
   ) : <div className="center-block"><Spinner size={26} /></div>;
+
+  const deadlineConflict = rfp.deadline && rfp.detected_deadline && rfp.deadline !== rfp.detected_deadline;
+  const deadlinePair = [id, rfp.deadline, rfp.detected_deadline].join(":");
 
   const patchRfp = async (body) => {
     setSavingRfp(true);
@@ -172,17 +184,28 @@ export default function RfpDetail() {
             <StatusBadge status={rfp.status} />
             <DeadlineChip days={rfp.days_left} submitted={rfp.is_submitted} />
             {rfp.issuer && <LongText compact className="muted">{rfp.issuer}</LongText>}
-            {rfp.page_count > 0 && <LongText compact className="muted">{rfp.page_count} pages{rfp.ocr_pages ? ` · ${rfp.ocr_pages} read with OCR` : ""}</LongText>}
+            {rfp.page_count > 0 && <LongText compact className="muted">{rfp.page_count + (rfp.page_count === 1 ? " page" : " pages") + (rfp.ocr_pages ? " · " + rfp.ocr_pages + " read with OCR" : "")}</LongText>}
           </div>
           <div className="actions">
             <label className="inline-field">Deadline
-              <input className="input" type="date" value={rfp.deadline || ""} disabled={savingRfp} onChange={(e) => patchRfp({ deadline: e.target.value || null })} />
+              <input className="input" type="date" value={rfp.deadline || ""} disabled={savingRfp} onChange={(e) => {
+                const deadline = e.target.value || null;
+                if (deadline && new Date(deadline + "T23:59:59") < new Date() && !window.confirm("This deadline has already passed. Use it anyway?")) return;
+                patchRfp({ deadline });
+              }} />
             </label>
             <label className="check">
               <input type="checkbox" checked={rfp.is_submitted} disabled={savingRfp} onChange={(e) => patchRfp({ is_submitted: e.target.checked })} />
               Submitted
             </label>
           </div>
+              {deadlineConflict && keptDeadline !== deadlinePair && (
+                <div className="notice small">
+                  <p>The RFP says the closing date is {fmtDate(rfp.detected_deadline)}.</p>
+                  <button className="btn" disabled={savingRfp} onClick={() => patchRfp({ deadline: rfp.detected_deadline })}>Use RFP date</button>
+                  <button className="btn" onClick={() => setKeptDeadline(deadlinePair)}>Keep mine</button>
+                </div>
+              )}
         </div>
       </div>
 
@@ -230,12 +253,12 @@ export default function RfpDetail() {
               <button className={tab === "checklist" ? "on" : ""} onClick={() => setTab("checklist")}>Compliance checklist <span className="count">{reqs.length}</span></button>
               <button className={tab === "summary" ? "on" : ""} onClick={() => setTab("summary")}>Summary</button>
             </div>
-            <div className="actions">
-              <button className="btn" onClick={downloadFile} disabled={downloadingFile}>{downloadingFile ? <Spinner /> : <Icon name="download" />}Original file</button>
-              <button className="btn" onClick={() => action("rescore", "Re-scoring against the library.")} disabled={busy}>{busy ? <Spinner /> : <Icon name="refresh" />}Re-score</button>
-              <button className="btn small" onClick={reanalyse} disabled={busy || processing}>{busy ? <Spinner size={15} /> : null}Re-analyse</button>
-              <button className="btn" onClick={exportCsv}><Icon name="download" />CSV</button>
-              {rfp.proposal_id && <Link className="btn" to={`/proposals/${rfp.proposal_id}`}><Icon name="users" />Open proposal room</Link>}
+            <div className="actions rfp-toolbar-actions">
+              <button aria-label="Original file" title="Original file" className="btn" onClick={downloadFile} disabled={downloadingFile}>{downloadingFile ? <Spinner /> : <Icon name="download" />}<span className="rfp-action-label">Original file</span></button>
+              <button aria-label="Re-score" title="Re-score" className="btn" onClick={() => action("rescore", "Re-scoring against the library.")} disabled={busy}>{busy ? <Spinner /> : <Icon name="refresh" />}<span className="rfp-action-label">Re-score</span></button>
+              <button aria-label="Re-analyse" title="Re-analyse" className="btn small" onClick={reanalyse} disabled={busy || processing}>{busy ? <Spinner size={15} /> : <Icon name="refresh" />}<span className="rfp-action-label">Re-analyse</span></button>
+              <button aria-label="Export CSV" title="Export CSV" className="btn" onClick={exportCsv}><Icon name="download" /><span className="rfp-action-label">CSV</span></button>
+              {rfp.proposal_id && <Link aria-label="Open proposal room" title="Open proposal room" className="btn" to={`/proposals/${rfp.proposal_id}`}><Icon name="users" /><span className="rfp-action-label">Open proposal room</span></Link>}
               <button className="btn primary" onClick={draft} disabled={busy || reqs.length === 0}><Icon name="zap" />{rfp.proposal_id ? "Regenerate draft" : "Draft proposal"}</button>
             </div>
           </div>

@@ -71,6 +71,41 @@ def extract_text(path, progress=None):
     raise ValueError(f"Unsupported file type '{ext}'. Upload a PDF, DOCX, TXT or image.")
 
 
+def _pdf_page_text(page):
+    text = page.get_text("text").strip()
+    if len(text) < 40:
+        return text
+    try:
+        tables = []
+        for table in page.find_tables().tables:
+            rows = [
+                " | ".join(" ".join((cell or "").split()) for cell in row)
+                for row in table.extract()
+                if any(cell and cell.strip() for cell in row)
+            ]
+            if rows:
+                tables.append((fitz.Rect(table.bbox), "\n".join(rows)))
+    except Exception:
+        log.exception("PDF table extraction failed; using page text")
+        return text
+    if not tables:
+        return text
+
+    elements = list(tables)
+    for block in page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]:
+        for line in block.get("lines", []):
+            spans = []
+            for span in line["spans"]:
+                box = fitz.Rect(span["bbox"])
+                center = (box.tl + box.br) / 2
+                if not any(bounds.contains(center) for bounds, _ in tables):
+                    spans.append(span["text"])
+            if spans:
+                elements.append((fitz.Rect(line["bbox"]), "".join(spans)))
+    elements.sort(key=lambda element: (element[0].y0, element[0].x0))
+    return "\n".join(content for _, content in elements).strip()
+
+
 def _pdf(path, progress):
     try:
         doc = fitz.open(path)
@@ -82,7 +117,7 @@ def _pdf(path, progress):
     total = len(doc)
     pages, ocr_pages = [], 0
     for number, page in enumerate(doc, 1):
-        text = page.get_text("text").strip()
+        text = _pdf_page_text(page)
         if len(text) < 40:  # almost no text layer -> scanned page -> OCR
             if progress:
                 progress(f"Running OCR on page {number} of {total}")

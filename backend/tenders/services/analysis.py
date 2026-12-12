@@ -1,4 +1,5 @@
 """Turns RFP text into: summary / issuer / deadline + a compliance checklist of requirements."""
+import json
 import re
 from datetime import date
 
@@ -7,7 +8,8 @@ from django.utils import timezone
 from . import llm
 
 CATEGORIES = [
-    "Technical", "Commercial", "Legal", "Compliance", "Submission", "Submission rules", "Other", "Information"
+    "Technical", "Commercial", "Legal", "Compliance", "Submission", "Submission rules", "Other", "Information",
+    "Staffing", "SLA and support", "Security", "Delivery and timeline", "Reporting", "Pricing",
 ]
 MAX_WINDOWS = 30
 MAX_REQUIREMENTS = 200
@@ -25,13 +27,13 @@ REQ_PROMPT = (
     "must, should, required, need to, will provide, minimum, or gives a direct instruction to the bidder. "
     "Headings (including 'Proposal Format and Submission'), table-of-contents lines, background/introduction "
     "sentences (such as an organisation inviting vendors to submit proposals), and descriptions with no "
-    "obligation are not requirements. Do not invent obligations or turn RFP thresholds into company claims. "
+    "obligation are not requirements. Never prefix a requirement with a section heading, such as Scope. Do not invent obligations or turn RFP thresholds into company claims. "
     "Classify page limits, document formats, currency or price format (including AUD/GST requirements), "
     "submission deadlines, sealed envelopes, number of copies, response language, and validity periods as "
     "'Submission rules'. These items must not be scored as company capabilities. If a non-obligation needs to "
     "be returned for context, label its category 'Information' and mandatory=false.\n"
     'Return a JSON array of objects: {{"text": "<one clear sentence>", "category": one of '
-    '["Technical","Commercial","Legal","Compliance","Submission","Submission rules","Other","Information"], '
+    f"{json.dumps(CATEGORIES)}, "
     '"mandatory": true or false}}.\n'
     "Ignore boilerplate, page headers and table-of-contents lines. If there are no obligations return [].\n\nEXCERPT:\n{excerpt}"
 )
@@ -65,6 +67,12 @@ CATEGORY_RULES = [
         r"\bsubmit\b|\bsubmission\b|\bdeadline\b|\bformat\b|\bcopies\b|\benvelope\b|\bportal\b|"
         r"page limit|proposal must",
     ),
+    ("Staffing", r"\b(?:staffing|personnel|project managers?|account managers?|technical leads?|key staff)\b"),
+    ("SLA and support", r"\b(?:sla|service levels?|response times?|help desk|helpdesk|(?:p[1-4]|priority [1-4]) response|24/7 support)\b"),
+    ("Security", r"\b(?:security|encryption|access control|penetration testing|authentication)\b"),
+    ("Delivery and timeline", r"\b(?:delivery timeline|milestones?|handover|implementation schedule|delivery dates?)\b"),
+    ("Reporting", r"\b(?:reports?|reporting|reporting cadence)\b"),
+    ("Pricing", r"\b(?:price|prices|pricing|rate card)\b"),
     ("Commercial", r"price|pricing|cost|fee|payment|invoice|budget|currency|tax"),
     ("Legal", r"liabilit|indemn|contract|terms|law|insurance|penalt|confidential"),
     ("Compliance", r"iso|certif|standard|complian|audit|regulat|gdpr|security"),
@@ -93,7 +101,7 @@ def _sentences(text):
             continue
         if (
             len(line) <= 80
-            and len(line.split()) >= 3
+            and (len(line.split()) >= 3 or re.fullmatch(r"(?:\d+(?:\.\d+)*[.)]?\s+)?(?:scope|requirements|deliverables|overview|background)", line, re.I))
             and re.match(r"^(?:\d+(?:\.\d+)*[.)]?\s+)?[A-Z][\w &/,()-]{2,}$", line)
             and not re.search(r"\b(?:shall|must|should|required|minimum)\b", line, re.I)
         ):
@@ -129,6 +137,12 @@ def _clean_llm(data):
     for item in data:
         if isinstance(item, dict) and isinstance(item.get("text"), str) and len(item["text"].strip()) > 10:
             text = re.sub(r"\s+", " ", item["text"]).strip()
+            text = re.sub(
+                r"^(?:(?:\d+(?:\.\d+)*[.)]?)\s+)?(?:Scope|Requirements|Deliverables|Overview)\s*[:–-]?\s+(?=(?:The |A )?(?:supplier|bidder|contractor|vendor)\b)",
+                "",
+                text,
+                flags=re.I,
+            )
             if len(text) <= 80 and not REQ_RE.search(text) and not re.search(r"[.!?]", text):
                 continue
             category = "Submission rules" if _category(text) == "Submission rules" else (

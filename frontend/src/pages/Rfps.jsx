@@ -24,7 +24,6 @@ function UploadModal({ onClose }) {
       return;
     }
     setFile(f);
-    if (!title) setTitle(f.name.replace(/\.[^.]+$/, ""));
   };
   const submit = async (e) => {
     e.preventDefault();
@@ -32,6 +31,7 @@ function UploadModal({ onClose }) {
     const form = new FormData();
     form.append("file", file);
     if (title) form.append("title", title);
+    if (deadline && new Date(deadline + "T23:59:59") < new Date() && !window.confirm("This deadline has already passed. Use it anyway?")) return;
     if (deadline) form.append("deadline", deadline);
     setBusy(true);
     try {
@@ -60,14 +60,14 @@ function UploadModal({ onClose }) {
           <input ref={input} type="file" hidden disabled={busy} accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" onChange={(e) => pick(e.target.files[0])} />
         </div>
         <label className="field">Title
-          <input className="input" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Ministry of IT portal tender" />
+          <input className="input" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} placeholder={file?.name.replace(/\.[^.]+$/, "") || "Uses the file name if empty"} />
         </label>
         <label className="field">Submission deadline <span className="muted">(optional, detected automatically if the RFP states it)</span>
           <input className="input" type="date" value={deadline} disabled={busy} onChange={(e) => setDeadline(e.target.value)} />
         </label>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="btn primary" disabled={busy}>{busy ? <Spinner /> : "Upload and analyse"}</button>
+          <button className="btn primary" disabled={busy || !file}>{busy ? <Spinner /> : "Upload and analyse"}</button>
         </div>
       </form>
     </Modal>

@@ -118,7 +118,7 @@ export default function Library() {
       openPicker();
     }
   };
-  const fileSize = (size) => size < 1024 * 1024
+  const fileSize = (size) => size < 1024 ? size + " B" : size < 1024 * 1024
     ? `${Math.max(1, Math.round(size / 1024))} KB`
     : `${(size / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -190,7 +190,7 @@ export default function Library() {
               </select>
             </label>
             <label className="field">Title <span className="muted">(optional)</span>
-              <input className="input" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} placeholder="Uses the file name if empty" />
+              <input className="input" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} placeholder={file?.name.replace(/\.[^.]+$/, "") || "Uses the file name if empty"} />
             </label>
             <button className="btn primary block" disabled={busy || !file}>{busy ? <Spinner /> : <><Icon name="upload" />Upload and index</>}</button>
           </form>
@@ -225,7 +225,7 @@ export default function Library() {
             <div className="search"><Icon name="search" size={16} /><input placeholder="e.g. ISO 27001 certified data centre" value={q} onChange={(e) => setQ(e.target.value)} /></div>
             <button className="btn" disabled={searching || !q.trim()}>{searching ? <Spinner /> : "Search"}</button>
           </form>
-          {hits === null && <p className="muted small">Search results will appear here.</p>}
+          {hits === null && <p className="muted small">Enter a capability or requirement to search the library.</p>}
           {hits && hits.length === 0 && <p className="muted small">No relevant passages found. Upload more documents or try different words.</p>}
           {hits && hits.length > 0 && (
             <ul className="sources">

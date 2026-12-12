@@ -349,6 +349,12 @@ class RfpViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return rfp_queryset(workspace_for(self.request.user))
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if request.method in ("GET", "HEAD"):
+            response["Cache-Control"] = "no-store"
+        return response
+
     def get_serializer_class(self):
         return RfpDetailSerializer if self.action == "retrieve" else RfpSerializer
 
@@ -505,7 +511,10 @@ class ProposalExport(APIView):
         )
         doc = Document()
         doc.add_heading(proposal.title, 0)
-        for section in proposal.sections.all():
+        from .services.drafting import proposal_open_items
+
+        sections = list(proposal.sections.all())
+        for section in sections:
             doc.add_heading(section.title, 1)
             for line in section.content.splitlines():
                 line = line.rstrip()
@@ -515,6 +524,11 @@ class ProposalExport(APIView):
                     doc.add_paragraph(line.lstrip()[2:], style="List Bullet")
                 else:
                     doc.add_paragraph(line)
+        open_items = proposal_open_items(sections)
+        if open_items:
+            doc.add_heading("Open items", 1)
+            for item, titles in open_items.values():
+                doc.add_paragraph(f"{item} ({', '.join(titles)})", style="List Bullet")
         buffer = io.BytesIO()
         doc.save(buffer)
         response = HttpResponse(

@@ -362,3 +362,13 @@ textarea.input{resize:vertical}
   .get-started-complete{align-items:flex-start}
 }
 @media (prefers-reduced-motion:reduce){.spinner,.badge.pulse{animation:none}}
+
+@media (max-width:760px){
+  .shell{position:relative}
+  .side{padding-right:52px}
+  .topbar{position:absolute;top:7px;right:10px;padding:0}
+  .topbar .icon-btn{color:#fff}
+  .rfp-toolbar-actions{gap:6px}
+  .rfp-toolbar-actions .rfp-action-label{display:none}
+  .rfp-toolbar-actions .btn{min-width:36px;min-height:36px;padding:6px 8px;justify-content:center}
+}

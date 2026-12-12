@@ -27,6 +27,8 @@ MAX_UPLOAD_SIZE = 25 * 1024 * 1024
 class ValidatedUploadSerializerMixin:
     def validate_file(self, value):
         extension = os.path.splitext(value.name)[1].lower()
+        if extension == ".csv":
+            raise serializers.ValidationError("CSV files are not supported. Use PDF, DOCX, TXT, PNG or JPG.")
         if extension not in ALLOWED_UPLOAD_EXTENSIONS:
             raise serializers.ValidationError("Choose a PDF, DOCX, TXT, PNG, JPG or JPEG file.")
         if value.size > MAX_UPLOAD_SIZE:
@@ -49,11 +51,11 @@ class RfpSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer)
         model = Rfp
         fields = [
             "id", "title", "file", "file_name", "status", "progress", "error", "summary", "issuer",
-            "deadline", "days_left", "is_submitted", "page_count", "ocr_pages", "owner_name",
+            "deadline", "detected_deadline", "days_left", "is_submitted", "page_count", "ocr_pages", "owner_name",
             "req_total", "req_mandatory", "avg_fit", "scoring_state", "proposal_id", "created_at",
             "ai_unavailable",
         ]
-        read_only_fields = ["status", "progress", "error", "summary", "issuer", "page_count", "ocr_pages", "ai_unavailable"]
+        read_only_fields = ["status", "progress", "error", "summary", "issuer", "page_count", "ocr_pages", "ai_unavailable", "detected_deadline"]
         extra_kwargs = {"title": {"required": False, "allow_blank": True}}
 
     def get_owner_name(self, obj):
@@ -182,8 +184,8 @@ class SectionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProposalSection
-        fields = ["id", "order", "title", "content", "last_editor_name", "updated_at"]
-        read_only_fields = ["order", "title", "updated_at"]
+        fields = ["id", "order", "title", "content", "last_editor_name", "is_ai_draft", "updated_at"]
+        read_only_fields = ["order", "title", "is_ai_draft", "updated_at"]
 
     def get_last_editor_name(self, obj):
         return display_name_in_workspace(obj.last_editor, obj.workspace)
@@ -192,6 +194,7 @@ class SectionSerializer(serializers.ModelSerializer):
         instance.content = validated_data.get("content", instance.content)
         instance.updated_at = timezone.now()
         instance.last_editor = self.context["request"].user
+        instance.is_ai_draft = False
         instance.save()
         return instance
 

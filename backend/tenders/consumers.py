@@ -145,7 +145,7 @@ class ProposalConsumer(AsyncJsonWebsocketConsumer):
                 ProposalSection.objects.filter(
                     id=section_id, proposal_id=self.pid, workspace_id=self.workspace_id
                 ).update(
-                    content=text, updated_at=timezone.now(), last_editor_id=self.me["id"]
+                    content=text, updated_at=timezone.now(), last_editor_id=self.me["id"], is_ai_draft=False
                 )
                 > 0
             )
