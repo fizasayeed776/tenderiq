@@ -466,14 +466,13 @@ def _restore_supported_project_manager(text, workspace_id):
         content__iregex=evidence_pattern,
     ).values_list("content", flat=True)
     for passage in passages:
-        for line in passage.splitlines():
-            normalized = " ".join(line.lstrip("-* ").split())
-            if re.fullmatch(
-                r"Every project has a dedicated project manager(?: and a named technical lead)?(?: for the full contract period)?[.!]?",
-                normalized,
-                re.I,
-            ):
-                return marker.sub("Every project has a dedicated project manager.", text)
+        normalized = " ".join(passage.split())
+        if re.search(
+            r"\bEvery project has a dedicated project manager(?: and a named technical lead)?(?: for the full contract period)?(?:[.!]|$)",
+            normalized,
+            re.I,
+        ):
+            return marker.sub("Every project has a dedicated project manager.", text)
     return text
 
 
