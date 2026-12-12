@@ -2,6 +2,7 @@
 import logging
 import re
 
+from ..models import Chunk
 from . import llm
 from .rag import retrieve
 
@@ -449,6 +450,33 @@ def _only_confirmation_notes(text):
     return not re.search(r"[a-z0-9]", remaining, re.I)
 
 
+def _restore_supported_project_manager(text, workspace_id):
+    marker = re.compile(r"\[To be confirmed:\s*(?:a\s+)?dedicated project manager\]", re.I)
+    if not marker.search(text):
+        return text
+
+    # Require a positive, general staffing policy from a ready company profile.
+    evidence_pattern = r"every[[:space:]]+project[[:space:]]+has[[:space:]]+a[[:space:]]+dedicated[[:space:]]+project[[:space:]]+manager"
+    passages = Chunk.objects.filter(
+        workspace_id=workspace_id,
+        doc__workspace_id=workspace_id,
+        doc__status="ready",
+        doc__doc_type="capability",
+        doc__looks_like_rfp=False,
+        content__iregex=evidence_pattern,
+    ).values_list("content", flat=True)
+    for passage in passages:
+        for line in passage.splitlines():
+            normalized = " ".join(line.lstrip("-* ").split())
+            if re.fullmatch(
+                r"Every project has a dedicated project manager(?: and a named technical lead)?(?: for the full contract period)?[.!]?",
+                normalized,
+                re.I,
+            ):
+                return marker.sub("Every project has a dedicated project manager.", text)
+    return text
+
+
 def write_section(title, instruction, rfp, reqs):
     if title == "Compliance Summary":
         return _compliance_text(reqs), 0
@@ -486,7 +514,7 @@ def write_section(title, instruction, rfp, reqs):
         if text:
             verified, replaced = verify_claims(text, hits, reqs, rfp.workspace_id)
             if not _only_confirmation_notes(verified):
-                return verified, replaced
+                return _restore_supported_project_manager(verified, rfp.workspace_id), replaced
     fallback = _fallback(title, rfp, reqs, hits)
     verified, replaced = verify_claims(fallback, hits, reqs, rfp.workspace_id)
     if _only_confirmation_notes(verified):
