@@ -12,6 +12,20 @@ const COMPLIANCE = [
   ["non_compliant", "Non-compliant"],
 ];
 
+function highlightEvidence(content, quote) {
+  if (!quote) return content;
+  const start = content.indexOf(quote);
+  if (start < 0) return content;
+  const end = start + quote.length;
+  return (
+    <>
+      {content.slice(0, start)}
+      <mark>{content.slice(start, end)}</mark>
+      {content.slice(end)}
+    </>
+  );
+}
+
 export default function RfpDetail() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -143,6 +157,8 @@ export default function RfpDetail() {
 
   const processing = rfp.status === "queued" || rfp.status === "processing";
   const actionableReqs = reqs.filter((r) => r.category !== "Information");
+  const libraryEmpty = rfp.scoring_state === "library_empty" || actionableReqs.some((r) => r.fit_state === "library_empty");
+  const scoringFailed = rfp.scoring_state === "failed" || actionableReqs.some((r) => r.fit_state === "scoring_failed");
   const gaps = actionableReqs.filter((r) => r.fit_score !== null && r.fit_score < 40).length;
   const done = actionableReqs.filter((r) => r.compliance_status === "compliant").length;
 
@@ -172,7 +188,20 @@ export default function RfpDetail() {
 
       {loadError && <div className="form-error">{loadError} <button className="inline-retry" onClick={() => setNonce((n) => n + 1)}>Try again</button></div>}
       {rfp.ai_unavailable && <div className="notice">AI was unavailable, basic matching was used. Use Re-score later.</div>}
-      {rfp.status === "ready" && rfp.error && <div className="form-error">Re-scoring did not complete. Your previous fit scores are unchanged. Please try again.</div>}
+      {rfp.status === "ready" && scoringFailed && (
+        <div className="form-error" role="alert">
+          {rfp.error || "Some requirements remain unscored despite Ready library passages. Existing fit scores were kept."}
+          <button className="inline-retry" onClick={() => action("rescore", "Re-scoring against the library.")} disabled={busy}>
+            {busy ? "Retrying…" : "Try again"}
+          </button>
+        </div>
+      )}
+      {rfp.status === "ready" && libraryEmpty && (
+        <div className="notice" role="status">
+          Capability library is empty. Scores are not available until you add evidence.
+          {" "}<Link to="/library">Upload company documents</Link>
+        </div>
+      )}
 
       {processing && (
         <div className="card progress-card">
@@ -259,7 +288,7 @@ export default function RfpDetail() {
                                 {r.mandatory && <span className="tag must">Mandatory</span>}
                               </div>
                             </td>
-                            <td className="nowrap"><ScoreMeter score={r.fit_score} information={r.category === "Information"} basic={r.fit_is_basic} /></td>
+                            <td className="nowrap"><ScoreMeter score={r.fit_score} information={["Information", "Submission rules"].includes(r.category)} basic={r.fit_is_basic} /></td>
                             <td>
                               {r.category === "Information" ? <span className="muted">N/A</span> : (
                                 <select className={`input compact st-${r.compliance_status}`} value={r.compliance_status} disabled={savingReq === r.id} onChange={(e) => patchReq(r, { compliance_status: e.target.value })}>
@@ -272,11 +301,24 @@ export default function RfpDetail() {
                             <tr className="detail-row">
                               <td />
                               <td colSpan={3}>
-                                <p className="small"><b>Why this score:</b> {r.fit_reason || "Not scored yet."}</p>
+                                <p className="small">
+                                  <b>Why this score:</b> {r.fit_reason || "Not scored yet."}
+                                  {r.fit_is_unverified && <span className="tag unverified">unverified</span>}
+                                </p>
+                                {r.fit_evidence_quote && (
+                                  <p className="small evidence-quote">
+                                    <b>Verified quote:</b> “{r.fit_evidence_quote}”
+                                  </p>
+                                )}
                                 {r.matched_sources.length > 0 && (
                                   <ul className="sources">
                                     {r.matched_sources.map((s, i) => (
-                                      <li key={i}><b>{s.doc}</b> <span className="muted">similarity {s.similarity}</span><br /><span className="muted">{s.snippet}…</span></li>
+                                      <li key={i}>
+                                        <details>
+                                          <summary><b>{s.doc}</b> <span className="muted">similarity {s.similarity}</span></summary>
+                                          <p className="evidence-passage">{highlightEvidence(s.content || s.snippet || "", r.fit_evidence_quote)}</p>
+                                        </details>
+                                      </li>
                                     ))}
                                   </ul>
                                 )}

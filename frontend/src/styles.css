@@ -208,6 +208,11 @@ textarea.input{resize:vertical}
 .detail-row td{background:#fafcfb;padding-top:0}
 .sources{margin:8px 0 12px;padding:0;list-style:none;display:grid;gap:8px}
 .sources li{border-left:3px solid var(--teal);background:#f4f8f7;padding:8px 12px;border-radius:0 8px 8px 0;font-size:13px}
+.sources summary{cursor:pointer}
+.evidence-passage{white-space:pre-wrap;margin:8px 0 2px;color:var(--muted)}
+.evidence-quote{padding:8px 10px;background:#f4f8f7;border-left:3px solid var(--teal);border-radius:0 6px 6px 0}
+.unverified{margin-left:8px;color:var(--amber);background:var(--amber-l)}
+.evidence-quote mark,.evidence-passage mark{background:#ffdf80;color:inherit;padding:0 1px}
 .st-compliant{background:var(--green-l)!important;color:var(--green)}
 .st-partial{background:var(--amber-l)!important;color:var(--amber)}
 .st-non_compliant{background:var(--red-l)!important;color:var(--red)}

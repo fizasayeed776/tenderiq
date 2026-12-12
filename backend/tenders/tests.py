@@ -1,36 +1,48 @@
 import asyncio
+import importlib
 import io
+import math
 import os
 import re
+import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connections
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
-from django.urls import path
+from django.urls import clear_url_caches, path
 from channels.routing import URLRouter
 from channels.testing import WebsocketCommunicator
 from asgiref.sync import async_to_sync, sync_to_async
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIClient, APIRequestFactory
 from rest_framework import status
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from .services.analysis import SYSTEM_META, SYSTEM_REQ, _clean_llm, _heuristic
 from .services.documents import looks_like_rfp_text
-from .services.drafting import remove_citation_markers
-from .services.rag import SCORE_SYSTEM, index_document, score_requirements
+from .services.drafting import remove_citation_markers, verify_claims, write_section
+from .services.rag import (
+    SCORE_SYSTEM,
+    _verified_evidence_quote,
+    embed,
+    index_document,
+    retrieve,
+    score_requirements,
+)
 from .consumers import ProposalConsumer
 from .models import (
-    CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp,
+    CapabilityDoc, Chunk, Notification, Proposal, ProposalSection, Requirement, Rfp,
     Workspace, WorkspaceMembership, workspace_for,
 )
 from .serializers import RfpSerializer
-from .tasks import process_rfp
+from .tasks import draft_proposal, process_rfp, rescore_rfp
 from .views import RegisterView, RfpViewSet
 
 
@@ -64,6 +76,194 @@ class RequirementExtractionTests(SimpleTestCase):
 
         self.assertEqual(items[0]["category"], "Information")
         self.assertFalse(items[0]["mandatory"])
+
+    def test_submission_constraints_are_categorized_by_fallback_and_ai_cleaner(self):
+        examples = (
+            "Responses must not exceed 20 pages.",
+            "Pricing must be in AUD excluding GST.",
+        )
+
+        fallback_items = [_heuristic(example)[0] for example in examples]
+        ai_items = _clean_llm(
+            [{"text": example, "category": "Commercial", "mandatory": True} for example in examples]
+        )
+
+        self.assertEqual([item["category"] for item in fallback_items], ["Submission rules"] * 2)
+        self.assertEqual([item["category"] for item in ai_items], ["Submission rules"] * 2)
+
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_unverified_named_account_manager_promise_is_replaced(self, _enabled):
+        generated = "Clients will be supported by a dedicated, named account manager based in Australia."
+        evidence = [{"content": "Our company provides 24/7 monitoring of AWS workloads using CloudWatch."}]
+
+        verified, replaced = verify_claims(generated, evidence)
+
+        self.assertEqual(replaced, 1)
+        self.assertIn("[To be confirmed:", verified)
+        self.assertTrue(
+            verified.startswith("[To be confirmed: dedicated named account manager based in Australia]")
+        )
+
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_courtesy_sentence_is_not_replaced_by_a_marker(self, _enabled):
+        generated = (
+            "MediTech Solutions welcomes the opportunity to submit our proposal to supply install "
+            "a modern system."
+        )
+
+        verified, replaced = verify_claims(generated, [])
+
+        self.assertEqual(replaced, 0)
+        self.assertNotIn("[To be confirmed:", verified)
+        self.assertNotIn("supply", verified)
+
+    @patch("tenders.services.drafting.retrieve")
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_project_manager_claim_is_checked_against_whole_library(self, _enabled, retrieve):
+        claim = (
+            "Every project has a dedicated project manager and a named technical lead "
+            "for the full contract period."
+        )
+        retrieve.return_value = [{"content": claim}]
+
+        verified, replaced = verify_claims(
+            "Our company provides a dedicated project manager.",
+            [{"content": "The company provides cloud monitoring."}],
+            workspace_id=1,
+        )
+
+        self.assertEqual(replaced, 0)
+        self.assertNotIn("[To be confirmed:", verified)
+        retrieve.assert_called_once()
+
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_marketing_filler_is_removed_without_changing_marker_format(self, _enabled):
+        verified, replaced = verify_claims(
+            "The robust platform is fully prepared for delivery.",
+            [{"content": "The platform is available for delivery."}],
+        )
+
+        self.assertIn("platform", verified)
+        self.assertNotIn("robust", verified.lower())
+        self.assertNotIn("fully prepared", verified.lower())
+        for marker in re.findall(r"\[To be confirmed:[^\]]*\]", verified):
+            self.assertLessEqual(len(marker), 120)
+            self.assertLessEqual(len(marker[len("[To be confirmed: "):-1].split()), 12)
+            self.assertNotRegex(marker, r"\b(?:to|and|or|with|of|the|a|supply)\]$")
+
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_rfp_needs_are_not_mistaken_for_company_commitments(self, _enabled):
+        requirement = "The vendor shall provide an offline mode for nursing stations."
+        text = "The tender requires an offline mode for nursing stations. The system shall provide an offline mode for nursing stations."
+
+        verified, replaced = verify_claims(text, [], [requirement])
+
+        self.assertEqual(replaced, 0)
+        self.assertEqual(" ".join(verified.split()), text)
+
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_company_commitment_is_still_checked_when_requirement_is_similar(self, _enabled):
+        requirement = "The vendor shall provide an offline mode for nursing stations."
+
+        verified, replaced = verify_claims("Our company will provide an offline mode.", [], [requirement])
+
+        self.assertEqual(replaced, 1)
+        self.assertTrue(verified.startswith("[To be confirmed: offline mode]"))
+
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_legacy_long_markers_become_attributed_text_or_remove_marketing(self, _enabled):
+        client_need = (
+            "City General Hospital requires a comprehensive, secure, and modern Hospital Information "
+            "Management System to replace fragmented and paper-based processes across core hospital opera"
+        )
+        marketing_claim = (
+            "MediTech Solutions is exceptionally well-positioned to serve as your trusted partner "
+            "for this 36-month initiative"
+        )
+        generated = (
+            f"[To be confirmed: verify {client_need}] "
+            f"[To be confirmed: verify {marketing_claim}]"
+        )
+
+        verified, replaced = verify_claims(generated, [])
+        markers = re.findall(r"\[To be confirmed:[^\]]*\]", verified)
+
+        self.assertEqual(replaced, 1)
+        self.assertIn(client_need, verified)
+        self.assertNotRegex(verified, r"\[To be confirmed:[^\]]*City General Hospital")
+        self.assertNotIn("verify", verified.lower())
+        self.assertNotIn("exceptionally well-positioned", verified)
+        self.assertTrue(all(len(marker) <= 120 for marker in markers))
+        self.assertTrue(all(re.search(r"\w\]$", marker) for marker in markers))
+
+    def test_confirmation_notes_are_normalized_without_nested_brackets_or_trailing_colon(self):
+        text = "[To be confirmed: verify [the named manager] in the tender:]"
+
+        normalized = remove_citation_markers(text)
+
+        self.assertEqual(normalized, "[To be confirmed: the named manager in the tender]")
+        self.assertNotIn("]]", normalized)
+        self.assertNotIn(":]", normalized)
+
+    def test_confirmation_note_limits_use_complete_words(self):
+        text = "[To be confirmed: " + " ".join(["supporting-fact"] * 20) + "]"
+
+        normalized = remove_citation_markers(text)
+        marker = re.search(r"\[To be confirmed:[^\]]*\]", normalized).group(0)
+
+        self.assertLessEqual(len(marker), 120)
+        self.assertLessEqual(len(marker[len("[To be confirmed: "):-1].split()), 12)
+        self.assertTrue(re.search(r"\w\]$", marker))
+
+    @patch("tenders.services.drafting.retrieve", return_value=[])
+    def test_draft_section_without_evidence_has_notice_and_supply_list(self, _retrieve):
+        rfp = SimpleNamespace(workspace_id=1, summary="", title="Hospital RFP", issuer="")
+
+        content, replaced = write_section("Technical Approach", "Describe the approach.", rfp, [])
+
+        self.assertEqual(replaced, 0)
+        self.assertTrue(content.startswith("No company evidence found for this section."))
+        self.assertEqual(content.count("No company evidence found for this section."), 1)
+        self.assertIn("Items to supply:", content)
+        self.assertNotIn("[To be confirmed:", content)
+
+    @patch(
+        "tenders.services.drafting.retrieve",
+        return_value=[{
+            "doc_title": "MediTech profile",
+            "content": "Our company provides 24/7 support with a 30 minute response time.",
+        }],
+    )
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_draft_with_evidence_keeps_real_company_facts(self, _enabled, _retrieve):
+        rfp = SimpleNamespace(workspace_id=1, summary="", title="Hospital RFP", issuer="")
+
+        content, replaced = write_section("Executive Summary", "Summarize.", rfp, [])
+
+        self.assertEqual(replaced, 0)
+        self.assertIn("24/7 support", content)
+        self.assertIn("30 minute response time", content)
+
+    @patch("tenders.services.drafting.llm.enabled", return_value=False)
+    def test_rule_verifier_keeps_claims_supported_by_evidence(self, _enabled):
+        claim = "Our company runs 24/7 monitoring of AWS workloads using CloudWatch and PagerDuty."
+
+        verified, replaced = verify_claims(claim, [{"content": claim}])
+
+        self.assertEqual(verified, claim)
+        self.assertEqual(replaced, 0)
+
+    @patch("tenders.services.drafting.llm.ask_json", return_value=[{"id": 0, "supported": False}])
+    @patch("tenders.services.drafting.llm.enabled", return_value=True)
+    def test_ai_verifier_replaces_a_claim_it_cannot_ground(self, _enabled, ask_json):
+        verified, replaced = verify_claims(
+            "The company guarantees support within 2 hours.",
+            [{"content": "The company provides support during business hours."}],
+        )
+
+        self.assertEqual(replaced, 1)
+        self.assertIn("[To be confirmed:", verified)
+        self.assertIn("within 2 hours", ask_json.call_args.args[1])
 
     @patch("tenders.services.rag.llm.ask_json")
     @patch("tenders.services.rag.Requirement.objects.bulk_update")
@@ -104,6 +304,36 @@ class RequirementExtractionTests(SimpleTestCase):
         self.assertEqual(requirement.fit_score, 82)
         bulk_update.assert_not_called()
 
+    @patch("tenders.services.rag.llm.enabled", return_value=True)
+    @patch("tenders.services.rag.llm.ask_json", return_value=[])
+    @patch("tenders.services.rag.retrieve")
+    @patch("tenders.services.rag.Chunk.objects.filter")
+    @patch("tenders.services.rag.Requirement.objects.bulk_update")
+    def test_incomplete_ai_scoring_preserves_existing_scores(
+        self, bulk_update, chunk_filter, retrieve, _ask_json, _llm_enabled
+    ):
+        chunk_filter.return_value.exists.return_value = True
+        retrieve.return_value = [
+            {"doc_id": 1, "doc_title": "Company profile", "similarity": 0.9, "content": "Evidence"}
+        ]
+        requirement = SimpleNamespace(
+            id=1,
+            category="Technical",
+            text="The supplier must provide support.",
+            fit_score=82,
+            fit_is_basic=False,
+            fit_reason="Previous AI score",
+            matched_sources=[{"doc": "Previous evidence"}],
+        )
+        rfp = SimpleNamespace(workspace_id=1, requirements=SimpleNamespace(all=lambda: [requirement]))
+
+        with self.assertRaises(ValueError):
+            score_requirements(rfp)
+
+        self.assertEqual(requirement.fit_score, 82)
+        self.assertEqual(requirement.fit_reason, "Previous AI score")
+        bulk_update.assert_not_called()
+
     @patch("tenders.services.rag._api_mode", return_value=False)
     @patch("tenders.services.rag.llm.enabled", return_value=False)
     @patch("tenders.services.rag.retrieve")
@@ -129,6 +359,109 @@ class RequirementExtractionTests(SimpleTestCase):
         self.assertTrue(requirement.fit_is_basic)
         self.assertIsNotNone(requirement.fit_score)
         bulk_update.assert_called_once()
+
+    @patch("tenders.services.rag.llm.ask_json")
+    @patch("tenders.services.rag.Requirement.objects.bulk_update")
+    def test_submission_rules_are_not_scored_or_sent_to_ai(self, bulk_update, ask_json):
+        requirement = SimpleNamespace(
+            id=1,
+            category="Submission rules",
+            fit_score=0,
+            fit_is_basic=True,
+            fit_reason="Old fit",
+            matched_sources=[{"doc": "Old evidence"}],
+        )
+        rfp = SimpleNamespace(workspace_id=1, requirements=SimpleNamespace(all=lambda: [requirement]))
+
+        score_requirements(rfp)
+
+        self.assertIsNone(requirement.fit_score)
+        self.assertFalse(requirement.fit_is_basic)
+        self.assertEqual(requirement.matched_sources, [])
+        self.assertEqual(requirement.fit_reason, "Submission rules are response constraints, not company capabilities.")
+        ask_json.assert_not_called()
+        bulk_update.assert_called_once()
+
+    @patch("tenders.services.rag.llm.enabled", return_value=False)
+    @patch("tenders.services.rag.retrieve", return_value=[])
+    @patch("tenders.services.rag.Chunk.objects.filter")
+    @patch("tenders.services.rag.Requirement.objects.bulk_update")
+    def test_no_passage_above_cutoff_gets_zero_and_no_evidence_reason(
+        self, bulk_update, chunk_filter, _retrieve, _llm_enabled
+    ):
+        chunk_filter.return_value.exists.return_value = True
+        requirement = SimpleNamespace(
+            id=1,
+            category="Technical",
+            text="The supplier must provide support.",
+        )
+        rfp = SimpleNamespace(workspace_id=1, requirements=SimpleNamespace(all=lambda: [requirement]))
+
+        score_requirements(rfp)
+
+        self.assertEqual(requirement.fit_score, 0)
+        self.assertEqual(requirement.fit_reason, "No relevant evidence in the capability library")
+        self.assertEqual(requirement.matched_sources, [])
+        bulk_update.assert_called_once()
+
+
+class RuntimeSettingsTests(SimpleTestCase):
+    def test_admin_route_is_absent_when_disabled(self):
+        import config.urls
+
+        previous = settings.ENABLE_ADMIN
+        try:
+            with override_settings(ENABLE_ADMIN=False):
+                importlib.reload(config.urls)
+                clear_url_caches()
+                response = APIClient().get("/admin/")
+                self.assertEqual(response.status_code, 404)
+        finally:
+            with override_settings(ENABLE_ADMIN=previous):
+                importlib.reload(config.urls)
+            clear_url_caches()
+
+    def test_debug_off_api_request_is_json_only(self):
+        environment = os.environ.copy()
+        environment.update({
+            "DJANGO_DEBUG": "0",
+            "DJANGO_SECRET_KEY": "test-only-random-secret-for-runtime-settings",
+        })
+        backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import config.settings as s; print(','.join(s.REST_FRAMEWORK['DEFAULT_RENDERER_CLASSES']))",
+            ],
+            cwd=backend_dir,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("BrowsableAPIRenderer", result.stdout)
+
+        response = APIClient().get("/api/auth/config/", HTTP_ACCEPT="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response["Content-Type"].startswith("application/json"))
+
+    def test_debug_off_rejects_the_development_secret(self):
+        environment = os.environ.copy()
+        environment.update({"DJANGO_DEBUG": "0", "DJANGO_SECRET_KEY": "dev-only-secret-key"})
+        backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        result = subprocess.run(
+            [sys.executable, "-c", "import config.settings"],
+            cwd=backend_dir,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DJANGO_SECRET_KEY must be replaced", result.stderr)
 
 
 class UploadAndRegistrationTests(SimpleTestCase):
@@ -161,6 +494,139 @@ class UploadAndRegistrationTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertIn("administrator", response.data["detail"])
+
+
+class EvidenceQuoteGroundingTests(TestCase):
+    support_passage = (
+        "Our company provides 24/7 technical support for critical issues with a response time of 30 minutes."
+    )
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="quote-grounding-user", password="valid-password"
+        )
+        self.workspace = workspace_for(self.user)
+        self.doc = CapabilityDoc.objects.create(
+            uploaded_by=self.user,
+            workspace=self.workspace,
+            title="Support capabilities",
+            file="library/support.txt",
+            status="ready",
+        )
+        Chunk.objects.create(
+            doc=self.doc,
+            workspace=self.workspace,
+            position=0,
+            content=self.support_passage,
+            embedding=[0.0] * 383 + [1.0],
+        )
+        self.rfp = Rfp.objects.create(
+            owner=self.user,
+            workspace=self.workspace,
+            title="Hospital RFP",
+            file="rfps/hospital.txt",
+            status="ready",
+        )
+        self.requirements = [
+            Requirement.objects.create(
+                rfp=self.rfp,
+                workspace=self.workspace,
+                order=order,
+                text=text,
+                category="Technical",
+            )
+            for order, text in enumerate(
+                (
+                    "The vendor should offer a mobile application for doctors.",
+                    "The system should include AI-assisted clinical alerts.",
+                    "The vendor shall provide 24/7 technical support with a 30-minute response time.",
+                )
+            )
+        ]
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_ai_scores_need_a_quote_that_occurs_in_the_supplied_passage(self):
+        hit = {
+            "doc_id": self.doc.id,
+            "doc_title": self.doc.title,
+            "similarity": 0.9,
+            "content": self.support_passage,
+        }
+
+        def mocked_score(_system, prompt):
+            ids = [int(value) for value in re.findall(r"### id=(\d+)", prompt)]
+            quotes = {
+                self.requirements[0].id: "Mobile application for doctors",
+                self.requirements[1].id: "AI-assisted clinical alerts",
+                self.requirements[2].id: (
+                    "24/7 technical support for critical issues with a response time of 30 minutes"
+                ),
+            }
+            return [
+                {
+                    "id": requirement_id,
+                    "score": 100,
+                    "reason": "The company can meet this requirement.",
+                    "evidence_quote": quotes[requirement_id],
+                }
+                for requirement_id in ids
+            ]
+
+        with patch("tenders.services.rag.retrieve", return_value=[hit]), \
+                patch("tenders.services.rag.llm.enabled", return_value=True), \
+                patch("tenders.services.rag.llm.ask_json", side_effect=mocked_score):
+            score_requirements(self.rfp)
+
+        mobile, alerts, support = [
+            Requirement.objects.get(pk=requirement.pk) for requirement in self.requirements
+        ]
+        for requirement in (mobile, alerts):
+            with self.subTest(requirement=requirement.text):
+                self.assertLessEqual(requirement.fit_score, 40)
+                self.assertEqual(
+                    requirement.fit_reason,
+                    "No supporting statement found in the capability library",
+                )
+                self.assertTrue(requirement.fit_is_unverified)
+                self.assertEqual(requirement.fit_evidence_quote, "")
+        self.assertGreaterEqual(support.fit_score, 70)
+        self.assertEqual(
+            support.fit_evidence_quote,
+            "24/7 technical support for critical issues with a response time of 30 minutes",
+        )
+        self.assertFalse(support.fit_is_unverified)
+        response = self.client.get(f"/api/rfps/{self.rfp.id}/requirements/")
+        support_detail = next(item for item in response.data if item["id"] == support.id)
+        self.assertEqual(support_detail["fit_evidence_quote"], support.fit_evidence_quote)
+        self.assertIn(self.support_passage, support_detail["matched_sources"][0]["content"])
+        self.assertTrue(response.data[0]["fit_is_unverified"])
+
+    def test_quote_not_present_in_any_passage_is_rejected(self):
+        self.assertEqual(
+            _verified_evidence_quote(
+                "Mobile application for doctors",
+                [{"content": self.support_passage}],
+            ),
+            "",
+        )
+
+    def test_quote_validation_ignores_formatting_but_rejects_partial_words(self):
+        passage = "AI-assisted clinical alerts for dangerous drug interactions."
+        self.assertEqual(
+            _verified_evidence_quote(
+                "ai assisted clinical alerts for dangerous drug interactions",
+                [{"content": passage}],
+            ),
+            passage.rstrip("."),
+        )
+        self.assertEqual(
+            _verified_evidence_quote(
+                "AI-assisted clinical alerts f",
+                [{"content": passage}],
+            ),
+            "",
+        )
 
 
 @contextmanager
@@ -200,7 +666,12 @@ class RfpProcessingTaskTests(TestCase):
             }]
         if system == SCORE_SYSTEM:
             match = re.search(r"### id=(\d+)", prompt)
-            return [{"id": int(match.group(1)), "score": 86, "reason": "Company evidence confirms support."}]
+            return [{
+                "id": int(match.group(1)),
+                "score": 86,
+                "reason": "Company evidence confirms support.",
+                "evidence_quote": "technical support for enterprise platforms",
+            }]
         self.fail(f"Unexpected AI prompt: {system}")
 
     def create_rfp(self, filename="test-rfp.txt"):
@@ -251,6 +722,8 @@ class RfpProcessingTaskTests(TestCase):
     def test_processing_with_library_creates_scored_requirements_in_workspace(self):
         with self.processing_environment():
             self.create_library_doc()
+            query = "The supplier must provide technical support for the proposed platform."
+            self.assertTrue(retrieve(query, workspace_id=self.workspace.id))
             rfp = self.create_rfp()
             process_rfp(rfp.id)
 
@@ -260,7 +733,50 @@ class RfpProcessingTaskTests(TestCase):
         self.assertEqual(rfp.status, "ready")
         self.assertEqual(requirement.workspace_id, self.workspace.id)
         self.assertEqual(passage.workspace_id, self.workspace.id)
-        self.assertEqual(requirement.fit_score, 86)
+        self.assertEqual(requirement.fit_score, 86, requirement.fit_reason)
+
+    def test_reanalysis_reclassifies_existing_submission_rules(self):
+        source_text = (
+            "Responses must not exceed 20 pages. Pricing must be in AUD excluding GST. "
+            "The supplier must provide technical support."
+        )
+        with self.processing_environment(), \
+                patch("tenders.services.analysis.llm.enabled", return_value=False), \
+                patch("tenders.services.rag.llm.enabled", return_value=False), \
+                patch("tenders.tasks.check_deadlines.delay"):
+            rfp = Rfp.objects.create(
+                owner=self.user,
+                workspace=self.workspace,
+                title="Existing RFP",
+                file=SimpleUploadedFile("existing-rfp.txt", source_text.encode()),
+                status="ready",
+            )
+            Requirement.objects.create(
+                rfp=rfp,
+                workspace=self.workspace,
+                order=0,
+                text="Responses must not exceed 20 pages.",
+                category="Commercial",
+            )
+
+            process_rfp(rfp.id)
+
+        self.assertEqual(
+            list(rfp.requirements.order_by("order").values_list("category", flat=True)),
+            ["Submission rules", "Submission rules", "Technical"],
+        )
+
+    def test_drafting_task_persists_number_of_replaced_claims(self):
+        rfp = self.create_rfp()
+        proposal = Proposal.objects.create(rfp=rfp, workspace=self.workspace, title="Test proposal")
+        generated_sections = [("Evidence-backed content.", 1)] + [("No unsupported claims.", 0)] * 5
+
+        with patch("tenders.tasks.drafting.write_section", side_effect=generated_sections):
+            draft_proposal(rfp.id)
+
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.claims_replaced, 1)
+        self.assertEqual(proposal.sections.count(), len(generated_sections))
 
     def test_reprocess_endpoint_recovers_a_failed_rfp(self):
         from rest_framework.test import force_authenticate
@@ -279,6 +795,391 @@ class RfpProcessingTaskTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(rfp.status, "ready")
         self.assertEqual(rfp.requirements.get().workspace_id, self.workspace.id)
+
+
+class LibraryRelevanceTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="relevance-user", password="valid-password")
+        self.workspace = workspace_for(self.user)
+        content = (
+            "Our company provides 24/7 support to managed-service clients and is certified to ISO 27001."
+        )
+        doc = CapabilityDoc.objects.create(
+            uploaded_by=self.user,
+            workspace=self.workspace,
+            title="Support and certification evidence",
+            file="library/support-evidence.txt",
+            status="ready",
+        )
+        Chunk.objects.create(
+            doc=doc,
+            workspace=self.workspace,
+            position=0,
+            content=content,
+            embedding=embed(content),
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_unrelated_recipe_query_returns_no_passages(self):
+        response = self.client.get("/api/library/search/?q=chocolate%20cake%20recipe")
+        self.assertEqual(response.data, [])
+
+    def test_relevant_short_support_and_certification_queries_find_evidence(self):
+        for query in ("24/7 support", "ISO 27001"):
+            with self.subTest(query=query):
+                response = self.client.get(f"/api/library/search/?q={query.replace(' ', '%20')}")
+                self.assertTrue(response.data)
+                self.assertEqual(response.data[0]["doc_title"], "Support and certification evidence")
+
+    @override_settings(LIBRARY_MIN_SIMILARITY=0.95)
+    def test_configured_minimum_similarity_can_suppress_a_weak_match(self):
+        response = self.client.get("/api/library/search/?q=24%2F7%20support")
+        self.assertEqual(response.data, [])
+
+    @patch("tenders.services.rag.embed", return_value=[0.0] * 384)
+    def test_relative_cutoff_removes_matches_far_below_the_best(self, _embed):
+        queryset = MagicMock()
+        queryset.select_related.return_value = queryset
+        queryset.annotate.return_value = queryset
+        queryset.order_by.return_value = [
+            SimpleNamespace(
+                distance=0.2,
+                doc_id=1,
+                doc=SimpleNamespace(title="Best match", doc_type="capability"),
+                content="alpha beta",
+            ),
+            SimpleNamespace(
+                distance=0.2,
+                doc_id=2,
+                doc=SimpleNamespace(title="Weaker match", doc_type="capability"),
+                content="alpha gamma",
+            ),
+        ]
+        with patch("tenders.services.rag.Chunk.objects.filter", return_value=queryset):
+            hits = retrieve(
+                "alpha beta",
+                workspace_id=self.workspace.id,
+            )
+
+        self.assertEqual([hit["doc_title"] for hit in hits], ["Best match"])
+
+
+@override_settings(LIBRARY_MIN_SIMILARITY=0.60, LIBRARY_RELATIVE_SIMILARITY=0.9)
+class MediTechCalibrationTests(TestCase):
+    PASSAGES = [
+        "Our company provides 24/7 technical support for critical incidents with a 30 minute response time.",
+        "The company is ISO 27001 certified, with a valid information security management system.",
+        "All patient data is encrypted in transit with TLS 1.2 and at rest using AES-256.",
+        "The platform provides role-based access control for doctors, nurses, pharmacists, and administrators.",
+        "Full audit logging records every access to and change of patient records.",
+        "An offline mode for nursing stations synchronises automatically when network connectivity returns.",
+        "The platform supports English and Urdu languages.",
+        "Daily automated backups and a documented disaster recovery plan are maintained.",
+        "The company has trained more than 180 hospital staff through on-site and online sessions.",
+        "A mobile application lets doctors view patient charts and approve prescriptions.",
+        "AI-assisted clinical alerts identify dangerous drug interactions.",
+        "A patient portal supports appointment booking and report downloads.",
+        "The system guarantees 99.7 percent uptime, measured monthly.",
+    ]
+    QUERIES = [
+        ("The vendor shall provide 24/7 technical support for critical issues with a response time of 30 minutes.", "24/7 support", "24/7 technical support"),
+        ("The vendor shall hold a valid ISO 27001 certificate or equivalent information security certification.", "ISO 27001 certification", "ISO 27001 certified"),
+        ("All patient data shall be encrypted in transit using TLS 1.2 or higher and at rest using AES-256.", "TLS and AES-256 encryption", "TLS 1.2 and at rest"),
+        ("The system shall support role-based access control with separate permissions for doctors, nurses, pharmacists and administrators.", "role-based access", "role-based access control"),
+        ("The system must maintain an audit log of every access to and change of patient records.", "audit log", "audit logging"),
+        ("The vendor shall provide an offline mode for nursing stations that synchronises when the network returns.", "offline mode", "offline mode for nursing stations"),
+        ("The vendor shall provide daily automated backups and a documented disaster recovery plan.", "backup and disaster recovery", "Daily automated backups"),
+        ("The vendor shall deliver training for at least 150 hospital staff before go-live.", "training of 150 staff", "trained more than 180 hospital staff"),
+        ("The vendor should offer a mobile application for doctors to view patient charts and approve prescriptions.", "mobile application", "mobile application"),
+        ("The system should include AI-assisted clinical alerts for dangerous drug interactions.", "AI clinical alerts", "AI-assisted clinical alerts"),
+        ("The vendor should provide a patient portal for booking appointments and downloading reports.", "patient portal", "patient portal"),
+        ("The vendor shall guarantee system uptime of at least 99.5 percent, measured monthly.", "99.5 percent uptime", "99.7 percent uptime"),
+        ("The vendor shall support English and Urdu languages.", "English and Urdu", "English and Urdu languages"),
+    ]
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="meditech-fixture", password="valid-password")
+        self.workspace = workspace_for(self.user)
+        self.docs = {
+            "support": CapabilityDoc.objects.create(
+                uploaded_by=self.user,
+                workspace=self.workspace,
+                title="6. Support, Training and Delivery",
+                file="library/meditech-support.txt",
+                status="ready",
+            ),
+            "certifications": CapabilityDoc.objects.create(
+                uploaded_by=self.user,
+                workspace=self.workspace,
+                title="4. Certifications and Compliance",
+                file="library/meditech-certifications.txt",
+                status="ready",
+            ),
+            "technical": CapabilityDoc.objects.create(
+                uploaded_by=self.user,
+                workspace=self.workspace,
+                title="3. Technical Capabilities",
+                file="library/meditech-technical.txt",
+                status="ready",
+            ),
+        }
+        chunks = []
+        for index, content in enumerate(self.PASSAGES):
+            doc_key = "support" if index in (0, 8) else "certifications" if index == 1 else "technical"
+            vector = [0.0] * 384
+            vector[index] = 1.0
+            chunks.append(
+                Chunk(
+                    doc=self.docs[doc_key],
+                    workspace=self.workspace,
+                    position=index,
+                    content=content,
+                    embedding=vector,
+                )
+            )
+        Chunk.objects.bulk_create(chunks)
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def _query_vector(self, query):
+        query = query.lower()
+        if "chocolate" in query or "football" in query:
+            similarity = 0.49
+            return [similarity] + [0.0] * 12 + [math.sqrt(1 - similarity ** 2)] + [0.0] * 370
+        query_terms = (
+            ("24/7", "30 minutes"),
+            ("iso", "certif"),
+            ("tls", "aes-256", "encrypt"),
+            ("role-based", "permissions"),
+            ("audit log", "audit logging"),
+            ("offline", "network connectivity"),
+            ("backup", "disaster recovery"),
+            ("training", "staff"),
+            ("mobile application", "mobile"),
+            ("clinical alert", "drug interaction"),
+            ("patient portal", "appointment"),
+            ("uptime", "99.5"),
+            ("english", "urdu"),
+        )
+        target = next(
+            index
+            for index, terms in enumerate(query_terms)
+            if any(term in query for term in terms)
+        )
+        target = (0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 6)[target]
+        vector = [0.0] * 384
+        vector[target] = 0.70
+        vector[13] = math.sqrt(1 - 0.70 ** 2)
+        return vector
+
+    def test_full_and_short_hospital_queries_find_the_matching_company_evidence(self):
+        for full_query, short_query, expected in self.QUERIES:
+            for query in (full_query, short_query):
+                with self.subTest(query=query), patch(
+                    "tenders.services.rag.embed", side_effect=self._query_vector
+                ):
+                    hits = retrieve(query, k=6, workspace_id=self.workspace.id)
+                    self.assertTrue(hits)
+                    self.assertIn(expected.lower(), hits[0]["content"].lower())
+                    self.assertGreaterEqual(hits[0]["similarity"], 0.60)
+
+    def test_ui_regression_queries_keep_their_passages_and_document_titles(self):
+        cases = [
+            ("24/7 support", "6. Support, Training and Delivery"),
+            ("ISO 27001 certified", "4. Certifications and Compliance"),
+            (
+                "The vendor shall provide 24/7 technical support for critical issues with a response time of 30 minutes",
+                "6. Support, Training and Delivery",
+            ),
+            (
+                "encryption in transit TLS 1.2 and at rest AES-256",
+                "3. Technical Capabilities",
+            ),
+        ]
+        for query, expected_title in cases:
+            with self.subTest(query=query), patch("tenders.services.rag.embed", side_effect=self._query_vector):
+                response = self.client.get(f"/api/library/search/?q={query.replace(' ', '%20')}")
+                self.assertTrue(response.data)
+                self.assertEqual(response.data[0]["doc_title"], expected_title)
+
+    def test_unrelated_queries_are_rejected_even_with_a_moderate_vector_match(self):
+        for query in ("chocolate cake recipe", "football world cup results"):
+            with self.subTest(query=query), patch(
+                "tenders.services.rag.embed", side_effect=self._query_vector
+            ):
+                self.assertEqual(retrieve(query, workspace_id=self.workspace.id), [])
+
+    @patch("tenders.services.rag.llm.ask_json")
+    @patch("tenders.services.rag.llm.enabled", return_value=True)
+    def test_realistic_supported_requirements_all_score_high_with_sources(self, _enabled, ask_json):
+        rfp = Rfp.objects.create(
+            owner=self.user,
+            workspace=self.workspace,
+            title="Hospital RFP",
+            file="rfps/hospital.txt",
+            status="ready",
+        )
+        requirements = [
+            Requirement.objects.create(
+                rfp=rfp,
+                workspace=self.workspace,
+                order=index,
+                text=full_query,
+                category="Technical",
+            )
+            for index, (full_query, _short_query, _expected) in enumerate(self.QUERIES)
+        ]
+
+        def score_batch(_system, prompt):
+            ids = [int(value) for value in re.findall(r"### id=(\d+)", prompt)]
+            quotes = {
+                requirement.id: next(
+                    expected
+                    for full_query, _short_query, expected in self.QUERIES
+                    if full_query == requirement.text
+                )
+                for requirement in requirements
+            }
+            return [
+                {
+                    "id": requirement_id,
+                    "score": 92,
+                    "reason": "The capability is documented in company evidence.",
+                    "evidence_quote": quotes[requirement_id],
+                }
+                for requirement_id in ids
+            ]
+
+        ask_json.side_effect = score_batch
+
+        with patch("tenders.services.rag.embed", side_effect=self._query_vector):
+            score_requirements(rfp)
+
+        for requirement in requirements:
+            with self.subTest(requirement=requirement.text):
+                requirement.refresh_from_db()
+                self.assertEqual(requirement.fit_score, 92)
+                self.assertTrue(requirement.matched_sources)
+                self.assertTrue(requirement.fit_evidence_quote)
+
+    @patch("tenders.services.rag.llm.enabled", return_value=False)
+    def test_unrelated_query_is_a_zero_score_with_a_no_evidence_reason(self, _enabled):
+        rfp = Rfp.objects.create(
+            owner=self.user,
+            workspace=self.workspace,
+            title="Unrelated RFP",
+            file="rfps/unrelated.txt",
+            status="ready",
+        )
+        requirement = Requirement.objects.create(
+            rfp=rfp,
+            workspace=self.workspace,
+            order=0,
+            text="The supplier should provide chocolate cake recipes.",
+            category="Technical",
+        )
+
+        with patch("tenders.services.rag.embed", side_effect=self._query_vector):
+            score_requirements(rfp)
+
+        requirement.refresh_from_db()
+        self.assertEqual(requirement.fit_score, 0)
+        self.assertEqual(requirement.fit_reason, "No relevant evidence in the capability library")
+        self.assertEqual(requirement.matched_sources, [])
+        response = self.client.get(f"/api/rfps/{rfp.id}/requirements/")
+        self.assertEqual(response.data[0]["fit_state"], "no_evidence")
+
+    @patch("tenders.services.rag.llm.enabled", return_value=False)
+    def test_empty_library_is_not_scored_and_has_an_upload_state(self, _enabled):
+        empty_user = get_user_model().objects.create_user(username="empty-library", password="valid-password")
+        empty_workspace = workspace_for(empty_user)
+        rfp = Rfp.objects.create(
+            owner=empty_user,
+            workspace=empty_workspace,
+            title="Empty library RFP",
+            file="rfps/empty.txt",
+            status="ready",
+        )
+        requirement = Requirement.objects.create(
+            rfp=rfp,
+            workspace=empty_workspace,
+            order=0,
+            text="The company must provide support.",
+            category="Technical",
+        )
+
+        score_requirements(rfp)
+
+        requirement.refresh_from_db()
+        self.assertIsNone(requirement.fit_score)
+        self.assertTrue(requirement.fit_reason.startswith("Capability library is empty"))
+        self.client.force_authenticate(empty_user)
+        response = self.client.get(f"/api/rfps/{rfp.id}/requirements/")
+        self.assertEqual(response.data[0]["fit_state"], "library_empty")
+        self.assertIsNone(response.data[0]["fit_score"])
+        rfp_response = self.client.get(f"/api/rfps/{rfp.id}/")
+        self.assertEqual(rfp_response.data["scoring_state"], "library_empty")
+
+    def test_ready_library_with_null_scores_is_reported_as_scoring_failed(self):
+        rfp = Rfp.objects.create(
+            owner=self.user,
+            workspace=self.workspace,
+            title="Unscored with evidence",
+            file="rfps/unscored.txt",
+            status="ready",
+        )
+        requirement = Requirement.objects.create(
+            rfp=rfp,
+            workspace=self.workspace,
+            order=0,
+            text=self.QUERIES[0][0],
+            category="Technical",
+        )
+
+        rfp_response = self.client.get(f"/api/rfps/{rfp.id}/")
+        response = self.client.get(f"/api/rfps/{rfp.id}/requirements/")
+
+        self.assertEqual(rfp_response.data["scoring_state"], "failed")
+        self.assertEqual(response.data[0]["fit_state"], "scoring_failed")
+        self.assertIsNone(requirement.fit_score)
+
+    def test_embedding_failure_preserves_scores_and_exposes_a_retry_state(self):
+        rfp = Rfp.objects.create(
+            owner=self.user,
+            workspace=self.workspace,
+            title="Scoring failure RFP",
+            file="rfps/failure.txt",
+            status="ready",
+        )
+        requirement = Requirement.objects.create(
+            rfp=rfp,
+            workspace=self.workspace,
+            order=0,
+            text=self.QUERIES[0][0],
+            category="Technical",
+            fit_score=81,
+            fit_reason="Previous verified score",
+            matched_sources=[{"doc": "Previous source", "snippet": "Previous evidence"}],
+            compliance_status="compliant",
+            notes="Keep these notes.",
+        )
+
+        with patch("tenders.services.rag.embed", side_effect=RuntimeError("embedding unavailable")):
+            rescore_rfp(rfp.id)
+
+        requirement.refresh_from_db()
+        rfp.refresh_from_db()
+        self.assertEqual(requirement.fit_score, 81)
+        self.assertEqual(requirement.fit_reason, "Previous verified score")
+        self.assertEqual(requirement.matched_sources[0]["doc"], "Previous source")
+        self.assertEqual(requirement.compliance_status, "compliant")
+        self.assertEqual(requirement.notes, "Keep these notes.")
+        self.assertEqual(rfp.status, "ready")
+        rfp_response = self.client.get(f"/api/rfps/{rfp.id}/")
+        self.assertEqual(rfp_response.data["scoring_state"], "failed")
+        response = self.client.get(f"/api/rfps/{rfp.id}/requirements/")
+        self.assertEqual(response.data[0]["fit_state"], "scoring_failed")
 
 
 @override_settings(ALLOW_REGISTRATION=True)
@@ -356,6 +1257,51 @@ class WorkspaceIsolationTests(TestCase):
         self.assertEqual(dashboard_b.data["counts"]["rfps"], 1)
         self.assertEqual(dashboard_b.data["library_docs"], 1)
         self.assertEqual([item["message"] for item in notifications_b.data["items"]], ["Reminder B"])
+
+    def test_submission_rules_keep_compliance_notes_but_do_not_affect_fit_stats(self):
+        Requirement.objects.filter(rfp=self.rfp_a).update(fit_score=50)
+        page_rule = Requirement.objects.create(
+            rfp=self.rfp_a,
+            workspace=self.workspace_a,
+            order=1,
+            text="Responses must not exceed 20 pages.",
+            category="Submission rules",
+            fit_score=0,
+        )
+        price_rule = Requirement.objects.create(
+            rfp=self.rfp_a,
+            workspace=self.workspace_a,
+            order=2,
+            text="Pricing must be in AUD excluding GST.",
+            category="Submission rules",
+            fit_score=0,
+        )
+
+        response = self.client_a.get("/api/dashboard/")
+        detail = self.client_a.get(f"/api/rfps/{self.rfp_a.id}/")
+        updated = self.client_a.patch(
+            f"/api/requirements/{page_rule.id}/",
+            {"compliance_status": "compliant", "notes": "Confirmed against bid instructions."},
+            format="json",
+        )
+        price_updated = self.client_a.patch(
+            f"/api/requirements/{price_rule.id}/",
+            {"compliance_status": "partial", "notes": "Confirm price basis."},
+            format="json",
+        )
+
+        self.assertEqual(response.data["requirements"]["total"], 3)
+        self.assertEqual(response.data["requirements"]["avg_fit"], 50)
+        self.assertEqual(response.data["requirements"]["gaps"], 0)
+        self.assertEqual(detail.data["avg_fit"], 50)
+        self.assertEqual(updated.status_code, 200)
+        page_rule.refresh_from_db()
+        self.assertEqual(page_rule.compliance_status, "compliant")
+        self.assertEqual(page_rule.notes, "Confirmed against bid instructions.")
+        self.assertEqual(price_updated.status_code, 200)
+        price_rule.refresh_from_db()
+        self.assertEqual(price_rule.compliance_status, "partial")
+        self.assertEqual(price_rule.notes, "Confirm price basis.")
 
     def test_foreign_workspace_objects_files_and_exports_return_404(self):
         requests = [

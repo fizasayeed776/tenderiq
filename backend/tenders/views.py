@@ -4,7 +4,7 @@ import os
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Avg, Count, Q
+from django.db.models import Avg, Count, Exists, OuterRef, Q
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from asgiref.sync import async_to_sync
@@ -18,7 +18,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
-    CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp, Workspace,
+    CapabilityDoc, Chunk, Notification, Proposal, ProposalSection, Requirement, Rfp, Workspace,
     WorkspaceMembership, generate_invite_code, get_or_create_empty_owned_workspace, workspace_for,
 )
 from .consumers import workspace_user_group_name
@@ -37,7 +37,22 @@ def rfp_queryset(workspace):
     return Rfp.objects.filter(workspace=workspace).select_related("owner", "proposal").annotate(
         req_total=Count("requirements", filter=~Q(requirements__category="Information")),
         req_mandatory=Count("requirements", filter=Q(requirements__mandatory=True) & ~Q(requirements__category="Information")),
-        avg_fit=Avg("requirements__fit_score", filter=~Q(requirements__category="Information")),
+        unscored_req_total=Count(
+            "requirements",
+            filter=Q(requirements__fit_score__isnull=True)
+            & ~Q(requirements__category__in=["Information", "Submission rules"]),
+        ),
+        library_has_ready_passages=Exists(
+            Chunk.objects.filter(
+                workspace_id=OuterRef("workspace_id"),
+                doc__workspace_id=OuterRef("workspace_id"),
+                doc__status="ready",
+            )
+        ),
+        avg_fit=Avg(
+            "requirements__fit_score",
+            filter=~Q(requirements__category__in=["Information", "Submission rules"]),
+        ),
     )
 
 
@@ -292,7 +307,8 @@ class DashboardView(APIView):
         workspace = workspace_for(request.user)
         rfps = Rfp.objects.filter(workspace=workspace)
         reqs = Requirement.objects.filter(workspace=workspace)
-        scored_reqs = reqs.exclude(category="Information")
+        actionable_reqs = reqs.exclude(category="Information")
+        scored_reqs = actionable_reqs.exclude(category="Submission rules")
         avg = scored_reqs.exclude(fit_score__isnull=True).aggregate(a=Avg("fit_score"))["a"]
         upcoming = rfp_queryset(workspace).filter(deadline__isnull=False, is_submitted=False).order_by("deadline")[:6]
         recent = rfp_queryset(workspace).order_by("-created_at")[:5]
@@ -307,8 +323,8 @@ class DashboardView(APIView):
                     "submitted": rfps.filter(is_submitted=True).count(),
                 },
                 "requirements": {
-                    "total": scored_reqs.count(),
-                    "mandatory": scored_reqs.filter(mandatory=True).count(),
+                    "total": actionable_reqs.count(),
+                    "mandatory": actionable_reqs.filter(mandatory=True).count(),
                     "avg_fit": round(avg) if avg is not None else None,
                     "gaps": scored_reqs.filter(fit_score__lt=40).count(),
                 },
@@ -360,15 +376,26 @@ class RfpViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def requirements(self, request, pk=None):
         rfp = self.get_object()
-        return Response(RequirementSerializer(rfp.requirements.all(), many=True).data)
+        library_has_ready_passages = Chunk.objects.filter(
+            workspace_id=rfp.workspace_id,
+            doc__workspace_id=rfp.workspace_id,
+            doc__status="ready",
+        ).exists()
+        return Response(
+            RequirementSerializer(
+                rfp.requirements.select_related("rfp").all(),
+                many=True,
+                context={"library_has_ready_passages": library_has_ready_passages},
+            ).data
+        )
 
     @action(detail=True, methods=["post"])
     def rescore(self, request, pk=None):
         rfp = self.get_object()
         if rfp.status in ("queued", "processing"):
             return Response({"detail": "This RFP is still being processed."}, status=400)
-        rfp.status, rfp.progress = "processing", "Queued for re-scoring"
-        rfp.save(update_fields=["status", "progress"])
+        rfp.status, rfp.progress, rfp.error = "processing", "Queued for re-scoring", ""
+        rfp.save(update_fields=["status", "progress", "error"])
         rescore_rfp.delay(rfp.id)
         return Response({"ok": True})
 
@@ -400,7 +427,7 @@ class RequirementUpdate(generics.UpdateAPIView):
     http_method_names = ["patch", "put"]
 
     def get_queryset(self):
-        return Requirement.objects.filter(workspace=workspace_for(self.request.user))
+        return Requirement.objects.filter(workspace=workspace_for(self.request.user)).select_related("rfp")
 
 
 # ---------------------------------------------------------------- library (RAG)

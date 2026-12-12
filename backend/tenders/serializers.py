@@ -3,7 +3,7 @@ import os
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import CapabilityDoc, Notification, Proposal, ProposalSection, Requirement, Rfp, WorkspaceMembership
+from .models import CapabilityDoc, Chunk, Notification, Proposal, ProposalSection, Requirement, Rfp, WorkspaceMembership
 
 
 def display_name(user):
@@ -40,6 +40,7 @@ class RfpSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer)
     req_total = serializers.SerializerMethodField()
     req_mandatory = serializers.SerializerMethodField()
     avg_fit = serializers.SerializerMethodField()
+    scoring_state = serializers.SerializerMethodField()
     days_left = serializers.SerializerMethodField()
     proposal_id = serializers.SerializerMethodField()
     file_name = serializers.SerializerMethodField()
@@ -49,7 +50,7 @@ class RfpSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer)
         fields = [
             "id", "title", "file", "file_name", "status", "progress", "error", "summary", "issuer",
             "deadline", "days_left", "is_submitted", "page_count", "ocr_pages", "owner_name",
-            "req_total", "req_mandatory", "avg_fit", "proposal_id", "created_at",
+            "req_total", "req_mandatory", "avg_fit", "scoring_state", "proposal_id", "created_at",
             "ai_unavailable",
         ]
         read_only_fields = ["status", "progress", "error", "summary", "issuer", "page_count", "ocr_pages", "ai_unavailable"]
@@ -72,6 +73,30 @@ class RfpSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer)
         value = getattr(obj, "avg_fit", None)
         return round(value) if value is not None else None
 
+    def get_scoring_state(self, obj):
+        if obj.error.startswith("Re-scoring did not complete"):
+            return "failed"
+        if obj.status in ("queued", "processing"):
+            return "processing"
+        if obj.status == "failed":
+            return "failed"
+        if obj.status == "ready":
+            unscored_count = getattr(obj, "unscored_req_total", None)
+            if unscored_count is None:
+                unscored_count = obj.requirements.exclude(
+                    category__in=["Information", "Submission rules"]
+                ).filter(fit_score__isnull=True).count()
+            if unscored_count:
+                has_ready_passages = getattr(obj, "library_has_ready_passages", None)
+                if has_ready_passages is None:
+                    has_ready_passages = Chunk.objects.filter(
+                        workspace_id=obj.workspace_id,
+                        doc__workspace_id=obj.workspace_id,
+                        doc__status="ready",
+                    ).exists()
+                return "failed" if has_ready_passages else "library_empty"
+        return "ready" if obj.status == "ready" else "not_started"
+
     def get_days_left(self, obj):
         return (obj.deadline - timezone.localdate()).days if obj.deadline else None
 
@@ -93,13 +118,41 @@ class RfpDetailSerializer(RfpSerializer):
 
 
 class RequirementSerializer(serializers.ModelSerializer):
+    fit_state = serializers.SerializerMethodField()
+
     class Meta:
         model = Requirement
         fields = [
             "id", "order", "text", "category", "mandatory", "fit_score", "fit_reason",
-            "fit_is_basic", "matched_sources", "compliance_status", "notes",
+            "fit_is_basic", "fit_is_unverified", "fit_evidence_quote", "fit_state",
+            "matched_sources", "compliance_status", "notes",
         ]
-        read_only_fields = ["order", "text", "category", "mandatory", "fit_score", "fit_is_basic", "fit_reason", "matched_sources"]
+        read_only_fields = [
+            "order", "text", "category", "mandatory", "fit_score", "fit_is_basic",
+            "fit_is_unverified", "fit_evidence_quote", "fit_reason", "matched_sources",
+        ]
+
+    def get_fit_state(self, obj):
+        if obj.category in ("Information", "Submission rules"):
+            return "not_applicable"
+        if obj.rfp.error.startswith("Re-scoring did not complete"):
+            return "scoring_failed"
+        if obj.rfp.status in ("queued", "processing"):
+            return "processing"
+        has_ready_passages = self.context.get("library_has_ready_passages")
+        if has_ready_passages is None:
+            has_ready_passages = Chunk.objects.filter(
+                workspace_id=obj.workspace_id,
+                doc__workspace_id=obj.workspace_id,
+                doc__status="ready",
+            ).exists()
+        if not has_ready_passages:
+            return "library_empty"
+        if obj.fit_score == 0 and obj.fit_reason.startswith("No relevant evidence"):
+            return "no_evidence"
+        if obj.fit_score is not None:
+            return "scored"
+        return "scoring_failed" if obj.rfp.status == "ready" else "not_scored"
 
 
 class CapabilityDocSerializer(ValidatedUploadSerializerMixin, serializers.ModelSerializer):
@@ -151,7 +204,10 @@ class ProposalSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Proposal
-        fields = ["id", "title", "status", "progress", "error", "ai_unavailable", "rfp_id", "rfp_title", "deadline", "sections", "updated_at"]
+        fields = [
+            "id", "title", "status", "progress", "error", "ai_unavailable", "claims_replaced",
+            "rfp_id", "rfp_title", "deadline", "sections", "updated_at",
+        ]
 
 
 

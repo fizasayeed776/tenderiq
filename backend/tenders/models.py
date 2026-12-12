@@ -111,7 +111,9 @@ class Requirement(models.Model):
     mandatory = models.BooleanField(default=True)
     fit_score = models.PositiveSmallIntegerField(null=True, blank=True)
     fit_is_basic = models.BooleanField(default=False)
+    fit_is_unverified = models.BooleanField(default=False)
     fit_reason = models.TextField(blank=True)
+    fit_evidence_quote = models.TextField(blank=True)
     matched_sources = models.JSONField(default=list, blank=True)
     compliance_status = models.CharField(max_length=20, choices=COMPLIANCE, default="pending")
     notes = models.TextField(blank=True)
@@ -157,6 +159,7 @@ class Proposal(models.Model):
     progress = models.CharField(max_length=255, blank=True)
     error = models.TextField(blank=True)
     ai_unavailable = models.BooleanField(default=False)
+    claims_replaced = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -69,7 +69,7 @@ def rescore_rfp(rfp_id):
     except Rfp.DoesNotExist:
         return
     try:
-        _set(rfp, status="processing", progress="Re-scoring requirements")
+        _set(rfp, status="processing", progress="Re-scoring requirements", error="")
         basic_matching = rag.score_requirements(rfp, lambda m: _set(rfp, progress=m[:250]))
         _set(rfp, status="ready", progress="Done", error="", ai_unavailable=basic_matching)
         Proposal.objects.filter(rfp=rfp).update(ai_unavailable=basic_matching)
@@ -108,9 +108,11 @@ def draft_proposal(rfp_id):
     try:
         reqs = list(rfp.requirements.all())
         sections = []
+        claims_replaced = 0
         for i, (title, instruction) in enumerate(drafting.SECTIONS):
             _set(proposal, status="drafting", progress=f"Writing section {i + 1} of {len(drafting.SECTIONS)}: {title}")
-            content = drafting.write_section(title, instruction, rfp, reqs)
+            content, replaced = drafting.write_section(title, instruction, rfp, reqs)
+            claims_replaced += replaced
             content = drafting.remove_citation_markers(content)
             sections.append(
                 ProposalSection(
@@ -123,7 +125,14 @@ def draft_proposal(rfp_id):
             )
         proposal.sections.all().delete()
         ProposalSection.objects.bulk_create(sections)
-        _set(proposal, status="ready", progress="", error="", ai_unavailable=rfp.ai_unavailable)
+        _set(
+            proposal,
+            status="ready",
+            progress="",
+            error="",
+            ai_unavailable=rfp.ai_unavailable,
+            claims_replaced=claims_replaced,
+        )
     except Exception as exc:  # noqa: BLE001
         log.exception("draft_proposal failed")
         _set(

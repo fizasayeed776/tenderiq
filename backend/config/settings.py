@@ -3,13 +3,28 @@ from datetime import timedelta
 from pathlib import Path
 
 from celery.schedules import crontab
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "dev-only-secret-key")
-DEBUG = os.getenv("DJANGO_DEBUG", "1") == "1"
+DEBUG = os.getenv("DJANGO_DEBUG", "1").strip().lower() in {"1", "true", "yes", "on"}
 ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "true").strip().lower() in {"1", "true", "yes", "on"}
-ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "*").split(",")
+ENABLE_ADMIN = os.getenv("ENABLE_ADMIN", "0").strip().lower() in {"1", "true", "yes", "on"}
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1,backend").split(",")
+    if host.strip()
+]
+LIBRARY_MIN_SIMILARITY = float(os.getenv("LIBRARY_MIN_SIMILARITY", "0.60"))
+LIBRARY_RELATIVE_SIMILARITY = float(os.getenv("LIBRARY_RELATIVE_SIMILARITY", "0.90"))
+
+if not DEBUG and SECRET_KEY.strip() in {"", "dev-only-secret-key", "django-insecure-change-me", "replace-me"}:
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY must be replaced with a random value when DJANGO_DEBUG=0.")
+if not 0 <= LIBRARY_MIN_SIMILARITY <= 1:
+    raise ImproperlyConfigured("LIBRARY_MIN_SIMILARITY must be between 0 and 1.")
+if not 0 <= LIBRARY_RELATIVE_SIMILARITY <= 1:
+    raise ImproperlyConfigured("LIBRARY_RELATIVE_SIMILARITY must be between 0 and 1.")
 
 INSTALLED_APPS = [
     "daphne",
@@ -82,6 +97,8 @@ CORS_ALLOW_ALL_ORIGINS = True
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework_simplejwt.authentication.JWTAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"]
+    + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
 }
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(hours=12),

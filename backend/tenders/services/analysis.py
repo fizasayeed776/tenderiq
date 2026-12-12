@@ -6,14 +6,19 @@ from django.utils import timezone
 
 from . import llm
 
-CATEGORIES = ["Technical", "Commercial", "Legal", "Compliance", "Submission", "Other", "Information"]
+CATEGORIES = [
+    "Technical", "Commercial", "Legal", "Compliance", "Submission", "Submission rules", "Other", "Information"
+]
 MAX_WINDOWS = 30
 MAX_REQUIREMENTS = 200
 
 SYSTEM_REQ = (
     "You are a senior bid manager. Extract only actionable obligations a bidder must or should satisfy. "
     "Do not turn headings, table-of-contents entries, background, invitations, descriptions, or other "
-    "non-obligatory statements into requirements. Exclude these rather than paraphrasing them as obligations."
+    "non-obligatory statements into requirements. Exclude these rather than paraphrasing them as obligations. "
+    "Classify page limits, document formats, currency or price format, submission deadlines, sealed envelopes, "
+    "number of copies, response language, and validity periods as 'Submission rules'; these are response "
+    "constraints, not company capabilities."
 )
 REQ_PROMPT = (
     "Extract all distinct actionable obligations from this RFP excerpt. An obligation usually says shall, "
@@ -21,9 +26,12 @@ REQ_PROMPT = (
     "Headings (including 'Proposal Format and Submission'), table-of-contents lines, background/introduction "
     "sentences (such as an organisation inviting vendors to submit proposals), and descriptions with no "
     "obligation are not requirements. Do not invent obligations or turn RFP thresholds into company claims. "
-    "If a non-obligation needs to be returned for context, label its category 'Information' and mandatory=false.\n"
+    "Classify page limits, document formats, currency or price format (including AUD/GST requirements), "
+    "submission deadlines, sealed envelopes, number of copies, response language, and validity periods as "
+    "'Submission rules'. These items must not be scored as company capabilities. If a non-obligation needs to "
+    "be returned for context, label its category 'Information' and mandatory=false.\n"
     'Return a JSON array of objects: {{"text": "<one clear sentence>", "category": one of '
-    '["Technical","Commercial","Legal","Compliance","Submission","Other","Information"], '
+    '["Technical","Commercial","Legal","Compliance","Submission","Submission rules","Other","Information"], '
     '"mandatory": true or false}}.\n'
     "Ignore boilerplate, page headers and table-of-contents lines. If there are no obligations return [].\n\nEXCERPT:\n{excerpt}"
 )
@@ -43,7 +51,20 @@ REQ_RE = re.compile(
 )
 MAND_RE = re.compile(r"\b(shall|must|required|mandatory|minimum|at least|need(?:s)? to)\b", re.I)
 CATEGORY_RULES = [
-    ("Submission", r"submit|submission|deadline|format|copies|envelope|portal|page limit|proposal must"),
+    (
+        "Submission rules",
+        r"\b(?:page limits?|not exceed\s+\d+\s+pages?|no more than\s+\d+\s+pages?|"
+        r"document format|response format|file format|price format|pricing format|"
+        r"\b(?:pdf|docx|word|excel)\b|currency|aud\b|usd\b|gbp\b|"
+        r"excluding gst|including gst|gst\b|sealed envelopes?|number of copies|"
+        r"\d+\s+copies|response language|language of the response|validity period|valid for\s+\d+\s+days?|"
+        r"submission deadline|submission date|closing date|deadline|submit(?:ted)? by|due by|due date)\b",
+    ),
+    (
+        "Submission",
+        r"\bsubmit\b|\bsubmission\b|\bdeadline\b|\bformat\b|\bcopies\b|\benvelope\b|\bportal\b|"
+        r"page limit|proposal must",
+    ),
     ("Commercial", r"price|pricing|cost|fee|payment|invoice|budget|currency|tax"),
     ("Legal", r"liabilit|indemn|contract|terms|law|insurance|penalt|confidential"),
     ("Compliance", r"iso|certif|standard|complian|audit|regulat|gdpr|security"),
@@ -110,7 +131,9 @@ def _clean_llm(data):
             text = re.sub(r"\s+", " ", item["text"]).strip()
             if len(text) <= 80 and not REQ_RE.search(text) and not re.search(r"[.!?]", text):
                 continue
-            category = item.get("category") if item.get("category") in CATEGORIES else "Other"
+            category = "Submission rules" if _category(text) == "Submission rules" else (
+                item.get("category") if item.get("category") in CATEGORIES else "Other"
+            )
             if not REQ_RE.search(text):
                 category = "Information"
             out.append(

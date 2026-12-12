@@ -129,6 +129,7 @@ export default function ProposalRoom() {
       <>
         <Link to={`/rfps/${proposal.rfp_id}`} className="back">← Back to RFP</Link>
         <div className="notice proposal-warning">AI draft: check every number and claim before sending to the client.</div>
+        <div className="notice">{proposal.claims_replaced} claims could not be verified and were marked.</div>
         {proposal.ai_unavailable && <div className="notice">AI was unavailable, basic matching was used. Use Re-score later.</div>}
         <div className="card progress-card big">
           {proposal.status === "failed" ? (

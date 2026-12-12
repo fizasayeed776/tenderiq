@@ -40,7 +40,14 @@ Teams can draft proposal sections, receive escalating deadline reminders, and ed
    Copy-Item .env.example .env
    ```
 
-3. Edit `.env`. Replace the database and Django placeholders, then configure the AI provider. For Gemini, set:
+3. Edit `.env`. Generate a unique Django secret key and replace `replace-me`, then configure the AI provider. For example:
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(50))"
+   ```
+
+   Copy the generated value into `DJANGO_SECRET_KEY`. Debug mode is off, registration and admin are disabled,
+   and `ALLOWED_HOSTS` is restricted to local Compose hosts in the demo configuration. For Gemini, set:
 
    ```dotenv
    LLM_PROVIDER=openai
@@ -53,9 +60,9 @@ Teams can draft proposal sections, receive escalating deadline reminders, and ed
 
    `LLM_PROVIDER` selects the chat provider; use `openai` for Gemini's OpenAI-compatible endpoint. `OPENAI_API_KEY` holds the provider key, `OPENAI_BASE_URL` selects the compatible API endpoint, and `OPENAI_MODEL` names the chat model. `EMBEDDING_BACKEND=api` enables API embeddings and `EMBEDDING_MODEL` selects the embedding model. A free Google Gemini API key from Google AI Studio works, subject to Google's quotas.
 
-   The current `.env.example` lists `LLM_PROVIDER`, `OPENAI_API_KEY`, and `OPENAI_MODEL`, but not `OPENAI_BASE_URL`, `EMBEDDING_BACKEND`, or `EMBEDDING_MODEL`; add those supported settings manually to your local `.env` if using Gemini and API embeddings. Without API embeddings, the app uses its built-in local hashing embeddings. Other configured chat providers are `anthropic` (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`) and `bedrock` (`BEDROCK_MODEL`, `AWS_REGION`). `openai` can also use OpenAI directly.
+   The `.env.example` also lists the supported Gemini endpoint and embedding settings. Without API embeddings, the app uses its built-in local hashing embeddings. Other configured chat providers are `anthropic` (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`) and `bedrock` (`BEDROCK_MODEL`, `AWS_REGION`). `openai` can also use OpenAI directly.
 
-   `ALLOW_REGISTRATION=true` permits self-service account creation (the default). Set `ALLOW_REGISTRATION=false` to disable new registrations; existing users can still sign in, and an administrator can create accounts from the command line.
+   The demo defaults to `ALLOW_REGISTRATION=false`; existing users can still sign in, and accounts can be created from the command line. The Django admin remains disabled unless `ENABLE_ADMIN=1` is explicitly set.
 
 4. Build and start the services:
 
@@ -67,6 +74,20 @@ Teams can draft proposal sections, receive escalating deadline reminders, and ed
 5. Open the frontend at [http://localhost:5173](http://localhost:5173) and the backend at [http://localhost:8000](http://localhost:8000).
 
 Stop the services with `docker compose down`. For later runs, use `docker compose up -d`.
+
+## Demo mode
+
+The `.env.example` is configured for a local demo with `DJANGO_DEBUG=0`, registration disabled, the admin disabled,
+and explicit local `ALLOWED_HOSTS`. Replace `DJANGO_SECRET_KEY=replace-me` with a fresh random value before starting;
+Django refuses to start in non-debug mode with a development or placeholder key. To enable the admin intentionally,
+set `ENABLE_ADMIN=1`; to enable sign-up, set `ALLOW_REGISTRATION=true`. The browsable API is available only in debug
+mode; demo mode serves JSON responses only. Django does not serve the frontend's static files.
+
+Library search defaults to a calibrated combined embedding/lexical relevance score of `0.60`;
+`LIBRARY_MIN_SIMILARITY` can override it, and `LIBRARY_RELATIVE_SIMILARITY` defaults to `0.90` so returned passages
+must also be close to the query's best match.
+The existing 384-dimensional embeddings are retained; changing embedding dimensions would require re-indexing every
+library passage.
 
 ## First use
 

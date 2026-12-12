@@ -226,7 +226,7 @@ export default function Library() {
             <button className="btn" disabled={searching || !q.trim()}>{searching ? <Spinner /> : "Search"}</button>
           </form>
           {hits === null && <p className="muted small">Search results will appear here.</p>}
-          {hits && hits.length === 0 && <p className="muted small">No matching passages. Upload more documents or try different words.</p>}
+          {hits && hits.length === 0 && <p className="muted small">No relevant passages found. Upload more documents or try different words.</p>}
           {hits && hits.length > 0 && (
             <ul className="sources">
               {hits.map((h, i) => (
